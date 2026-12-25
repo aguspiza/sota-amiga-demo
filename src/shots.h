@@ -29,7 +29,7 @@ static const Shot shots[] = {
     {  56, SHADOWS, 0, STEP, FULL_L },
     {  60, SHADOWS, 0, STEP, TORSO },
     {  64, SHADOWS, 1, HANDS, FULL },
-    {  68, SHADOWS, 0, DROP, FULL_L },
+    {  68, SHADOWS, 0, CHARLESTON, FULL_L },
     /* sand */
     {  72, SAND, 0, SALSA2, TORSO },
     {  80, SAND, 0, CABBAGE, FULL },
@@ -51,7 +51,7 @@ static const Shot shots[] = {
     { 128, SPARKS, 0, WHIRL, FULL_L },
     { 136, SPARKS, 0, WHIRL, FULL_R },
     { 144, SPARKS, 1, TURN, FULL },
-    { 152, SPARKS, 1, DROP, LOW },
+    { 152, SPARKS, 1, CHARLESTON, LOW },
     { 160, TITLE, 4, STEP, FULL },
     /* slabs */
     { 162, SLABS, 0, SALSA2, TORSO },
@@ -64,8 +64,8 @@ static const Shot shots[] = {
     { 188, SLABS, 3, SPIN, FULL },
     { 192, SLABS, 1, STEP, FULL },
     { 196, SLABS, 0, STEP, FULL_L },
-    { 200, SLABS, 1, DROP, LOW },
-    { 204, SLABS, 2, DROP, FULL },
+    { 200, SLABS, 1, CHARLESTON, LOW },
+    { 204, SLABS, 2, CHARLESTON, FULL },
     { 208, SLABS, 0, SALSA, FULL_R },
     { 212, SLABS, 1, SALSA, TORSO_L },
     { 216, SLABS, 3, SALSA, FULL },
@@ -82,7 +82,7 @@ static const Shot shots[] = {
     { 284.5f, NEON, 1, KICKS, WIDE },
     { 292.5f, NEON, 0, SALSA2, LOW },
     { 300.5f, NEON, 1, STEP, WIDE },
-    { 308.5f, NEON, 0, DROP, FULL_R },
+    { 308.5f, NEON, 0, CHARLESTON, FULL_R },
     /* glass */
     { 316.5f, GLASS, 0, LAMBADA, FACE },
     { 324.5f, GLASS, 1, LAMBADA, TORSO },

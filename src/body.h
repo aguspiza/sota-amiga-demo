@@ -16,7 +16,7 @@ enum {
     STRANDS = 22, ECHO_STRANDS = 6,     /* drawn hairs per simulated one, and in the echoes */
     STRIDE = BONES * 3 + GUIDES * NODES,/* vec4 per frame */
     /* the dance steps, in the order of tools/bake_dance.py; the last one is not captured: the pair of hands of the intro */
-    TWIST = 0, STEP, SALSA, SALSA2, SPIN, DROP, CABBAGE, KICKS, WHIRL, HIPS, TURN, LAMBADA, HANDS, CLIPS,
+    TWIST = 0, STEP, SALSA, SALSA2, SPIN, CHARLESTON, CABBAGE, KICKS, WHIRL, HIPS, TURN, LAMBADA, HANDS, CLIPS,
     HANDS_FRAMES = 300,
     LODS = 2, FPS = 30
 };
@@ -240,14 +240,15 @@ static void plant_hair(void)
     skull = joint[5];
     for (i = 0; i < lod[0].vertices; i++) if (vertices[i].bone[0] == 5 && vertices[i].pos.y > top) top = vertices[i].pos.y;
     skull.y = top - .105f; skull.z += .015f;
-    for (i = 0; g < GUIDES; i++) {      /* a spiral over the sphere, minus the face */
-        float y = 1 - (i + .5f) / 64 * 1.35f, r = sqrtf(1 - y * y), a = i * 2.39996f;
+    for (i = -1; g < GUIDES; i++) {     /* one in the middle of the hairline, then a spiral over the sphere, minus the face */
+        float y = i < 0 ? .84f : 1 - (i + .5f) / 64 * 1.35f, r = sqrtf(1 - y * y), a = i < 0 ? 1.5708f : i * 2.39996f;
         V3 d = v3(cosf(a) * r, y, sinf(a) * r); float best = -1;
         if (d.z > 0 && y < .05f + .95f * d.z) continue;
         for (k = 0; k < lod[0].vertices; k++) {
             V3 q = sub(vertices[k].pos, skull); float c = dot(unit(q), d);
             if (vertices[k].bone[0] == 5 && c > best) { best = c; scalp[g] = vertices[k].pos; }
         }
+        scalp[g] = sub(scalp[g], mul(d, .032f));    /* rooted under the skin: the cut ends stay out of sight */
         scalp_dir[g++] = d;
         if (i > 400) break;
     }
@@ -259,7 +260,7 @@ static void plant_hair(void)
     }
 }
 
-/* first: hang the hair on a head at rest, parted in the middle and lying on the skull */
+/* first: hang the hair on a head at rest, combed back and lying on the skull */
 static void comb(const M3 *world, const V3 *at, V3 (*now)[NODES], V3 (*was)[NODES], int first)
 {
     enum { SUBSTEPS = 4 };
@@ -270,16 +271,16 @@ static void comb(const M3 *world, const V3 *at, V3 (*now)[NODES], V3 (*was)[NODE
     int g, n, i, s;
     for (g = 0; g < GUIDES; g++) {
         V3 root = add(at[5], turn(&world[5], sub(scalp[g], joint[5]))), from = first ? root : now[g][0], d = scalp_dir[g], out;
-        float front = d.z + .35f, top = d.y > 0 ? d.y : 0;
+        float front = d.z + .35f;
         if (front < 0) front = 0;
-        out = v3((d.x < 0 ? -top : top) + .5f * d.x, -.6f, -.7f * front);           /* to its own side, down and back... */
-        out = unit(add(sub(out, mul(d, dot(out, d))), mul(d, .35f)));               /* ...along the skin, a little lifted */
-        if (first) for (n = 0; n < NODES; n++) now[g][n] = was[g][n] = add(root, v3(out.x * .03f * n, out.y * .03f * n - .03f * n, out.z * .03f * n));
-        for (s = 1; s <= (first ? 60 : SUBSTEPS); s++) {
+        out = v3(d.x, -.6f, -1.2f * front);                                         /* back and down... */
+        out = unit(add(unit(sub(out, mul(d, dot(out, d)))), mul(d, .3f)));          /* ...along the skin, a little lifted */
+        if (first) for (n = 0; n < NODES; n++) now[g][n] = was[g][n] = add(root, mul(out, link * n));        /* held out straight, then let go */
+        for (s = 1; s <= (first ? 240 : SUBSTEPS); s++) {
             float k = first ? 1 : (float)s / SUBSTEPS;
             now[g][0] = add(mul(from, 1 - k), mul(root, k));
             for (n = 1; n < NODES; n++) {
-                V3 v = mul(sub(now[g][n], was[g][n]), .965f);
+                V3 v = mul(sub(now[g][n], was[g][n]), first ? .8f : .965f);     /* the hairdo comes to rest */
                 was[g][n] = now[g][n];
                 now[g][n] = add(add(now[g][n], v), v3(0, -14 * dt * dt, 0));
             }

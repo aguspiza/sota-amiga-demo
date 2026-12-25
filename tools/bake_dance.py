@@ -28,7 +28,7 @@ CLIPS = [('15_05', 111.87, 8, .84),    # TWIST
          ('61_01', 5.23, 8, .82),      # SALSA
          ('61_02', 10.03, 8, .78),     # SALSA2
          ('61_03', 8.23, 8, .82),      # SPIN     salsa with a turn
-         ('60_01', 5.10, 8, .82),      # DROP     down to the floor and up
+         ('93_08', .63, 8, .92),       # CHARLESTON
          ('15_05', 124.30, 4, .78),    # CABBAGE  cabbage patch
          ('120_07', 4.50, 8, .88),     # KICKS
          ('55_01', 6.80, 16, 1.06),    # WHIRL    arms up, three turns

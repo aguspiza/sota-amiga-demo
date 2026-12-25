@@ -136,7 +136,23 @@ def test_the_dance_is_human():
         assert beats in (4, 8, 16) and abs(n / 30 - beats * 60 / 133) < .02, f'clip {number} is off the tempo'
         assert step.max() < 9, f'clip {number}: {step.max():.1f} m/s'
         assert (step[-1] <= step[:-1].max(0) + .3).all(), f'clip {number} jumps where it loops'
+        assert bones[first:first + n, 0, 1].min() > .75, f'clip {number} squats: hips at {bones[first:first + n, 0, 1].min():.2f} m'
         first += n + 1
+
+
+def notch(mask):
+    """How deep, in pixels, the outline of the head dips between two higher points."""
+    top = np.where(mask.any(0), mask.argmax(0), len(mask))
+    peak = top.argmin(); head = top[max(peak - 25, 0):peak + 25]        # no wider than the head: hands come close
+    return int((head - np.maximum(np.minimum.accumulate(head), np.minimum.accumulate(head[::-1])[::-1])).max())
+
+
+def test_the_hair_covers_the_crown():
+    """No furrow of bare skin along the middle of the head."""
+    times = [48.6 + .2 * i for i in range(26)]          # the whole figure from the front, the side and the back
+    pictures = np.frombuffer(harness('mask', 1280, 720, 1280, *times), 'u1').reshape(-1, 720, 1280)[:, ::-1] > 127
+    depths = [notch(p) for p in pictures]
+    assert max(depths) < 6, f'at {times[int(np.argmax(depths))]:.1f} s the hair has a furrow of {max(depths)} pixels'
 
 
 def hand_mask(t):

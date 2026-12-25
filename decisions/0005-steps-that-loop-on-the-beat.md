@@ -19,6 +19,8 @@ dancer goes on. Groups move together.
 
 ## Alternatives discarded
 
+- Not a floor step (60_01, down in a wide lunge and up): it looped well, but the squat looked inhuman (Gus noticed). A
+  Charleston took its place, and the test now wants the hips above 75 cm in every step.
 - Not time warping, however gentle: the eye catches it at once.
 - Not playing a clip backwards to bounce at its ends, as before: gravity gives it away.
 - Not procedural motion: repeats well, but looks like a robot.

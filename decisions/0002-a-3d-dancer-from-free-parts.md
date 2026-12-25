@@ -19,9 +19,10 @@ crowds and trails are instances with another frame number, and `render(t)` keeps
   and wide steps stretched the skin between them like a short skirt.
 - Elbows, knees, hips and shoulders get a helper bone that turns half as much. Plain linear skinning flattened a
   folded elbow into a cut pipe.
-- The hair is parted in the middle and lies on the skull, and its upper half is pulled towards that hairdo as the head
-  sees it. Before, the locks of the crown stood upright, balanced on the head, and fell to either side at random: up to
-  13 m/s near the root (Gus noticed), now about 3.
+- The hair is combed back, lies on the skull, and its upper half is pulled towards that hairdo as the head sees it.
+  Before, the locks of the crown stood upright, balanced on the head, and fell to either side at random: up to 13 m/s
+  near the root (Gus noticed), now under 4. A parting in the middle was tried first and left a bald furrow: every lock
+  is drawn as a flat bundle across its own direction, so locks that leave sideways do not cover the line between them.
 
 ## Alternatives discarded
 

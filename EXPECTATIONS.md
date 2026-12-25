@@ -37,7 +37,7 @@ graphic boldness) and see how far the picture goes with 512 KB and a GPU.
    other.
 5. **The dance is human** — recognisable steps (twist, step-touch, salsa, kicks...) that repeat on the beat at a constant
    speed and go on through the cuts; groups dance together. No web of skin stretches between the legs or under the arms,
-   and no lock of hair whips about on its own.
+   no lock of hair whips about on its own, the hair covers the crown, and nobody squats.
 6. **Runs** — it fills the screen, keeps moving, and Escape ends it.
 
 The dancer is a plain, featureless figure read as a silhouette, as in 1992: no costume (Gus's call).

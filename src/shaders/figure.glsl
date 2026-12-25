@@ -16,7 +16,7 @@ vec2 clip = vec2(1);
 mat3 yaw(float a) { float c = cos(a), s = sin(a); return mat3(c, 0, -s, 0, 1, 0, s, 0, c); }
 const mat3 MIRROR = mat3(1, 0, 0, 0, -1, 0, 0, 0, 1);
 const vec3 AWAY = vec3(0, -1e4, 0);
-const int TWIST = 0, STEP = 1, SALSA = 2, SALSA2 = 3, SPIN = 4, DROP = 5, CABBAGE = 6, KICKS = 7, WHIRL = 8, HIPS = 9, TURN = 10, LAMBADA = 11;
+const int TWIST = 0, STEP = 1, SALSA = 2, SALSA2 = 3, SPIN = 4, CHARLESTON = 5, CABBAGE = 6, KICKS = 7, WHIRL = 8, HIPS = 9, TURN = 10, LAMBADA = 11;
 Dancer star() { return Dancer(int(dnc.y), dnc.x, mat3(1), vec3(0), vec4(1)); }
 float at_beat(int c, float b) { return b * float(clips[c].y) / float(clips[c].z); }     // dance frame at a beat of the music
 //@tail
@@ -72,7 +72,8 @@ layout(location = 1) out vec4 o_rest;
 layout(location = 2) out vec4 o_tint;
 void main() {
     vec3 n = normalize(v_nor), v = eye.xyz - v_pos;
-    float kind = v_hair > .5 ? .5 : 1.;
+    vec3 skull = normalize(v_rest - vec3(0, 1.506, .056));      // the scalp is hair too
+    float kind = v_hair > .5 || (v_rest.y > 1.5 && skull.y > .1 + .95 * max(skull.z, 0.)) ? .5 : 1.;
     if (v_hair < .5 && !gl_FrontFacing && dot(n, v) < 0.) { kind = 0.; n = vec3(0, 1, 0); }     // the inside: a cut
     o_normal = vec4(n, 1); o_rest = vec4(v_rest, length(v)); o_tint = vec4(v_tint.rgb, kind);
 }
