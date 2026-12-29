@@ -115,7 +115,7 @@ def test_the_skin_never_stretches():
 
 def test_the_hair_swings_with_the_head():
     """Seen from the head, hair moves like hair: no lock whips about on its own, and none jumps where a dance loops."""
-    hair, first = np.frombuffer(harness('hair'), '<f4').reshape(-1, 48, 9, 3), 0
+    hair, first = np.frombuffer(harness('hair'), '<f4').reshape(-1, 64, 9, 3), 0
     raw = (ROOT / 'assets' / 'dance.bin').read_bytes()
     for clip in range(struct.unpack_from('<I', raw)[0]):
         frames = struct.unpack_from('<III', raw, 8 + 12 * clip)[0]
@@ -133,11 +133,25 @@ def test_the_dance_is_human():
     bones, first = np.frombuffer(harness('bones'), '<f4').reshape(-1, 22, 3), 0
     for number, (n, _, beats) in enumerate(clips):
         step = np.linalg.norm(np.diff(bones[first:first + n + 1], axis=0), axis=2) * 30          # m/s; the last one closes the loop
-        assert beats in (4, 8, 16) and abs(n / 30 - beats * 60 / 133) < .02, f'clip {number} is off the tempo'
+        assert beats in (4, 6, 8, 16) and abs(n / 30 - beats * 60 / 133) < .02, f'clip {number} is off the tempo'
         assert step.max() < 9, f'clip {number}: {step.max():.1f} m/s'
         assert (step[-1] <= step[:-1].max(0) + .3).all(), f'clip {number} jumps where it loops'
-        assert bones[first:first + n, 0, 1].min() > .75, f'clip {number} squats: hips at {bones[first:first + n, 0, 1].min():.2f} m'
+        assert step[:, [16, 20]].mean() < 1.5, f'clip {number} is rushed: feet at {step[:, [16, 20]].mean():.2f} m/s on average'
+        assert bones[first:first + n, 0, 1].min() > .68, f'clip {number} squats: hips at {bones[first:first + n, 0, 1].min():.2f} m'
         first += n + 1
+
+
+def test_feet_stand_on_the_floor():
+    """The foot that carries the body stays where it was put: no skating, no floating."""
+    raw = (ROOT / 'assets' / 'dance.bin').read_bytes()
+    bones, first = np.frombuffer(harness('bones'), '<f4').reshape(-1, 22, 3), 0
+    for clip in range(struct.unpack_from('<I', raw)[0]):
+        n = struct.unpack_from('<III', raw, 8 + 12 * clip)[0]
+        toes = bones[first:first + n + 1, [17, 21]]; first += n + 1
+        slide = (np.linalg.norm(np.diff(toes[:, :, [0, 2]], axis=0), axis=2) * 30).min(1)
+        height = toes[:, :, 1].min(1)
+        assert np.median(slide) < .12, f'clip {clip} skates at {np.median(slide):.2f} m/s'
+        assert np.percentile(height, 80) < .05, f'clip {clip} floats {np.percentile(height, 80) * 100 - 2:.0f} cm above the floor'
 
 
 def notch(mask):
@@ -153,6 +167,18 @@ def test_the_hair_covers_the_crown():
     pictures = np.frombuffer(harness('mask', 1280, 720, 1280, *times), 'u1').reshape(-1, 720, 1280)[:, ::-1] > 127
     depths = [notch(p) for p in pictures]
     assert max(depths) < 6, f'at {times[int(np.argmax(depths))]:.1f} s the hair has a furrow of {max(depths)} pixels'
+
+
+def test_no_scalp_shows_through_the_hair():
+    """From above, the front, the sides and behind: her head is covered from the hairline to the neck, whatever she dances."""
+    w, h = 240, 240
+    pictures = np.frombuffer(harness('heads', w, h), '<f4').reshape(-1, 8, h, w, 4)
+    x, y, z = np.moveaxis(pictures[..., :3] - (0, 1.506, .056), -1, 0) / np.linalg.norm(pictures[..., :3] - (0, 1.506, .056), axis=-1)
+    hair = (pictures[..., 3] > 0) & (pictures[..., 1] <= 1)
+    bare = (pictures[..., 1] > 1.4) & (y > .30 + .60 * np.maximum(z, 0))
+    share = bare.sum((2, 3)) / hair.sum((2, 3))
+    dance, side = np.unravel_index(share.argmax(), share.shape)
+    assert share.max() < .01, f'dance {dance}, side {side}: {share.max():.0%} of her hair is bald'
 
 
 def hand_mask(t):

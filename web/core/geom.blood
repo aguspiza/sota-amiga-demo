@@ -1,0 +1,54 @@
+/// Vectors and rotations.
+namespace sota
+
+pub const PI: f32 = 3.14159265
+
+@derive(Copy) @repr(C) pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline pub fn V3.mul(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.length(a: V3) -> f32 { a.dot(a).sqrt() }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline pub fn V3.unit(a: V3) -> V3 { a.mul(1.0 / (a.dot(a) + 1.0e-20).sqrt()) }
+@inline pub fn V3.mix(a: V3, b: V3, k: f32) -> V3 { a.mul(1.0 - k).add(b.mul(k)) }
+
+/// A rotation, by rows.
+@derive(Copy) pub struct M3 { pub x: V3, pub y: V3, pub z: V3 }
+
+pub const STILL: M3 = M3 { x: V3 { x: 1.0, y: 0.0, z: 0.0 }, y: V3 { x: 0.0, y: 1.0, z: 0.0 }, z: V3 { x: 0.0, y: 0.0, z: 1.0 } }
+
+@inline pub fn M3.turn(m: M3, v: V3) -> V3 { v3(m.x.dot(v), m.y.dot(v), m.z.dot(v)) }
+@inline pub fn M3.turn_back(m: M3, v: V3) -> V3 { m.x.mul(v.x).add(m.y.mul(v.y)).add(m.z.mul(v.z)) }
+pub fn M3.chain(a: M3, b: M3) -> M3 { M3 { x: b.turn_back(a.x), y: b.turn_back(a.y), z: b.turn_back(a.z) } }
+
+pub fn from_quat(w0: f32, x0: f32, y0: f32, z0: f32) -> M3 {
+    let n = 1.0 / (w0 * w0 + x0 * x0 + y0 * y0 + z0 * z0).sqrt()
+    let w = w0 * n
+    let x = x0 * n
+    let y = y0 * n
+    let z = z0 * n
+    M3 {
+        x: v3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)),
+        y: v3(2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)),
+        z: v3(2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)),
+    }
+}
+
+/// Half as much of the same turn.
+pub fn M3.half(m: M3) -> M3 {
+    let w = 0.5 * (1.0 + m.x.x + m.y.y + m.z.z).max(1.0e-6).sqrt()
+    from_quat(1.0 + w, (m.z.y - m.y.z) / (4.0 * w), (m.x.z - m.z.x) / (4.0 * w), (m.y.x - m.x.y) / (4.0 * w))
+}
+
+pub fn about(axis: V3, a: f32) -> M3 {
+    let s = (a / 2.0).sin()
+    from_quat((a / 2.0).cos(), axis.x * s, axis.y * s, axis.z * s)
+}
+
+pub fn ease(a: f32, b: f32, x: f32) -> f32 {
+    let k = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}

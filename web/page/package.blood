@@ -1,0 +1,8 @@
+/// The part that talks to the browser: WebGL2 and the functions that the HTML page calls.
+Package {
+    name: "page"
+    src: "."
+    deps: [Dep { name: "sota" }]
+    caps: []
+    ffi: Ffi { symbols: ["demo_*", "gl_*", "page_*"], common: Link { ld_flags: ["--allow-undefined"] } }
+}

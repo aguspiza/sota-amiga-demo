@@ -1,0 +1,329 @@
+/// The script: which scene, dancer and camera at which beat of the music. The tables are those of ../../src/show.h and
+/// shots.h, and the tests compare them. Cuts sit on the pattern boundaries of the module, where the 1992 demo had them.
+namespace sota
+
+// scenes
+pub const HAND_SCENE: u64 = 0
+pub const TITLE: u64 = 1
+pub const MOIRE: u64 = 2
+pub const WORDS: u64 = 3
+pub const TRAILS: u64 = 4
+pub const SHADOWS: u64 = 5
+pub const SAND: u64 = 6
+pub const OPART: u64 = 7
+pub const SPARKS: u64 = 8
+pub const SLABS: u64 = 9
+pub const BEAMS: u64 = 10
+pub const NEON: u64 = 11
+pub const GLASS: u64 = 12
+pub const CROWD: u64 = 13
+pub const CREDITS: u64 = 14
+pub const SCENE_COUNT: u64 = 15
+
+// the second, blended pass of a scene: what it draws and how that adds up
+pub const NOTHING: u64 = 0
+pub const BODY: u64 = 1
+pub const POINTS: u64 = 2
+pub const BOXES: u64 = 3
+pub const ADD: u64 = 0
+pub const MULTIPLY: u64 = 1
+pub const MAX: u64 = 2
+
+/// figs: dancers in the G-buffer. blends: instances of the blended pass. clear: what that pass starts from.
+@derive(Copy) pub struct Scene { pub figs: u64, pub lod: u64, pub kind: u64, pub blends: u64, pub mode: u64, pub clear: f32 }
+
+priv fn scene(figs: u64, lod: u64, kind: u64, blends: u64, mode: u64, clear: f32) -> Scene {
+    Scene { figs: figs, lod: lod, kind: kind, blends: blends, mode: mode, clear: clear }
+}
+pub const SCENES: [Scene; 15] = [
+    scene(2, 0, NOTHING, 0, ADD, 0.0)       // hands
+    scene(0, 0, NOTHING, 0, ADD, 0.0)       // title
+    scene(2, 0, NOTHING, 0, ADD, 0.0)       // moire
+    scene(0, 0, NOTHING, 0, ADD, 0.0)       // words
+    scene(1, 0, BODY, 26, ADD, 0.0)       // trails
+    scene(2, 0, BODY, 3, MAX, 0.0)       // shadows
+    scene(1, 0, BODY, 9, MAX, 0.0)       // sand
+    scene(6, 0, NOTHING, 0, ADD, 0.0)       // opart
+    scene(2, 0, POINTS, 40, ADD, 0.0)       // sparks
+    scene(30, 0, BODY, 8, ADD, 0.0)       // slabs
+    scene(1, 0, BOXES, 180, ADD, 0.0)       // beams
+    scene(0, 0, BODY, 24, ADD, 0.0)       // neon
+    scene(1, 0, BODY, 8, MULTIPLY, 1.0)       // glass
+    scene(98, 1, NOTHING, 0, ADD, 0.0)       // crowd
+    scene(1, 0, BODY, 20, ADD, 0.0)       // credits
+]
+
+/// The shader file of each scene.
+pub fn scene_name(n: u64) -> str {
+    let names = ["hands", "title", "moire", "words", "trails", "shadows", "sand", "opart", "sparks", "slabs", "beams", "neon", "glass", "crowd", "credits"]
+    names[n].clone()
+}
+
+// cameras
+pub const FULL: u64 = 0
+pub const FULL_L: u64 = 1
+pub const FULL_R: u64 = 2
+pub const LOW: u64 = 3
+pub const HIGH: u64 = 4
+pub const TORSO: u64 = 5
+pub const TORSO_L: u64 = 6
+pub const BUST: u64 = 7
+pub const FACE: u64 = 8
+pub const SIDE: u64 = 9
+pub const WIDE: u64 = 10
+pub const BACK: u64 = 11
+pub const HAND_CAM: u64 = 12
+pub const DUO: u64 = 13
+pub const HIPS_VIEW: u64 = 14
+
+/// Degrees around the dancer, height looked at, distance, camera height, field of view (tan of half), degrees per
+/// second, metres per second.
+@derive(Copy) pub struct Camera { pub yaw: f32, pub target: f32, pub dist: f32, pub height: f32, pub fov: f32, pub spin: f32, pub dolly: f32 }
+
+priv fn camera(yaw: f32, target: f32, dist: f32, height: f32, fov: f32, spin: f32, dolly: f32) -> Camera {
+    Camera { yaw: yaw, target: target, dist: dist, height: height, fov: fov, spin: spin, dolly: dolly }
+}
+pub const VIEWS: [Camera; 15] = [
+    camera(0.0, 0.92, 3.2, 1.05, 0.33, 6.0, 0.02)       // FULL
+    camera(-32.0, 0.90, 3.05, 0.70, 0.34, 14.0, 0.03)       // FULL_L
+    camera(35.0, 0.95, 3.3, 1.30, 0.32, -14.0, -0.05)       // FULL_R
+    camera(15.0, 0.95, 2.7, 0.18, 0.46, 12.0, 0.00)       // LOW
+    camera(-20.0, 0.80, 3.6, 2.60, 0.36, 16.0, 0.00)       // HIGH
+    camera(8.0, 1.18, 2.3, 1.20, 0.30, -10.0, -0.06)       // TORSO
+    camera(-40.0, 1.15, 2.1, 1.00, 0.32, 18.0, 0.04)       // TORSO_L
+    camera(20.0, 1.32, 1.6, 1.36, 0.28, -9.0, -0.03)       // BUST
+    camera(62.0, 1.42, 1.25, 1.42, 0.25, -8.0, 0.00)       // FACE
+    camera(88.0, 1.00, 3.0, 1.00, 0.33, -12.0, 0.00)       // SIDE
+    camera(0.0, 1.00, 5.2, 1.10, 0.34, 7.0, -0.08)       // WIDE
+    camera(160.0, 1.00, 3.3, 1.20, 0.33, 14.0, 0.00)       // BACK
+    camera(0.0, 1.80, 1.5, 1.84, 0.135, 0.0, 0.03)       // HAND_CAM
+    camera(0.0, 1.00, 4.6, 0.95, 0.32, 10.0, -0.05)       // DUO
+    camera(-15.0, 1.00, 2.0, 0.95, 0.30, 14.0, 0.05)       // HIPS_VIEW
+]
+
+// the dance steps, in the order of tools/bake_dance.py; the last one, HANDS, is in body.blood
+pub const TWIST: u64 = 0
+pub const STEP: u64 = 1
+pub const TWIST2: u64 = 2
+pub const SWAY: u64 = 3
+pub const SALSA: u64 = 4
+pub const SALSA2: u64 = 5
+pub const SALSA3: u64 = 6
+pub const CABBAGE: u64 = 7
+pub const CHARLESTON: u64 = 8
+pub const CHARLESTON2: u64 = 9
+pub const KICKS: u64 = 10
+pub const WHIRL: u64 = 11
+pub const ARM: u64 = 12
+
+/// beat: when it starts (intro: seconds before the main tune, negative). The dance itself follows the music, not the
+/// shot: the same clip in the next shot simply goes on.
+@derive(Copy) pub struct Shot { pub beat: f32, pub scene: u64, pub variant: u64, pub clip: u64, pub view: u64 }
+
+priv const OFFBEAT: f32 = 230.0         // the row count of position 27 shifts the music by half a beat from here on
+priv fn shot(beat: f32, scene: u64, variant: u64, clip: u64, view_: u64) -> Shot {
+    Shot { beat: beat, scene: scene, variant: variant, clip: clip, view: view_ }
+}
+pub const SHOTS: [Shot; 113] = [
+    // the loader tune: seconds before the main tune
+    shot(-25.0, HAND_SCENE, 0, HANDS, HAND_CAM)
+    shot(-15.4, HAND_SCENE, 1, SALSA, DUO)
+    shot(-10.6, HAND_SCENE, 2, ARM, FULL)
+    shot(-5.6, TITLE, 0, STEP, FULL)
+    shot(-4.2, TITLE, 1, STEP, FULL)
+    shot(-2.8, TITLE, 2, STEP, FULL)
+    shot(-1.4, TITLE, 3, STEP, FULL)
+    // moire
+    shot(0.0, MOIRE, 0, SALSA, FULL)
+    shot(8.0, MOIRE, 0, SALSA, LOW)
+    shot(12.0, MOIRE, 1, STEP, FULL_R)
+    shot(16.0, MOIRE, 1, STEP, TORSO)
+    shot(20.0, WORDS, 0, STEP, FULL)
+    // long exposures
+    shot(28.0, TRAILS, 0, WHIRL, TORSO)
+    shot(32.0, TRAILS, 1, WHIRL, FULL)
+    shot(34.0, TRAILS, 0, WHIRL, HIPS_VIEW)
+    shot(36.0, TRAILS, 1, SALSA3, FULL_L)
+    shot(40.0, TRAILS, 0, SALSA3, BUST)
+    shot(42.0, TRAILS, 1, SALSA3, FULL_R)
+    shot(44.0, TRAILS, 0, KICKS, FULL)
+    shot(48.0, TRAILS, 1, KICKS, FULL_L)
+    shot(50.0, TRAILS, 0, KICKS, LOW)
+    // coloured shadows
+    shot(52.0, SHADOWS, 0, STEP, FULL_R)
+    shot(56.0, SHADOWS, 0, STEP, FULL_L)
+    shot(60.0, SHADOWS, 0, STEP, TORSO)
+    shot(64.0, SHADOWS, 1, HANDS, FULL)
+    shot(68.0, SHADOWS, 0, CHARLESTON, FULL_L)
+    // sand
+    shot(72.0, SAND, 0, SALSA2, TORSO)
+    shot(80.0, SAND, 0, CABBAGE, FULL)
+    shot(84.0, SAND, 0, CABBAGE, TORSO)
+    shot(88.0, WORDS, 1, STEP, FULL)
+    // op-art room
+    shot(96.0, OPART, 0, TWIST, FULL)
+    shot(100.0, OPART, 1, TWIST, TORSO_L)
+    shot(102.0, OPART, 0, TWIST, FULL_R)
+    shot(104.0, OPART, 1, STEP, WIDE)
+    shot(108.0, OPART, 0, STEP, BUST)
+    shot(110.0, OPART, 1, STEP, LOW)
+    shot(112.0, OPART, 0, KICKS, WIDE)
+    shot(116.0, OPART, 1, KICKS, FULL_L)
+    shot(118.0, OPART, 0, KICKS, TORSO)
+    shot(120.0, OPART, 1, SALSA, HIGH)
+    shot(124.0, OPART, 0, SALSA, WIDE)
+    // she turns into sparks
+    shot(128.0, SPARKS, 0, WHIRL, FULL_L)
+    shot(136.0, SPARKS, 0, WHIRL, FULL_R)
+    shot(144.0, SPARKS, 1, SWAY, FULL)
+    shot(152.0, SPARKS, 1, CHARLESTON, LOW)
+    shot(160.0, TITLE, 4, STEP, FULL)
+    // slabs
+    shot(162.0, SLABS, 0, SALSA2, TORSO)
+    shot(166.0, SLABS, 1, SALSA2, FULL)
+    shot(170.0, SLABS, 0, TWIST, FULL_L)
+    shot(174.0, SLABS, 1, TWIST, TORSO_L)
+    shot(178.0, SLABS, 2, TWIST, FULL)
+    shot(180.0, SLABS, 1, SWAY, FULL_R)
+    shot(184.0, SLABS, 0, SWAY, TORSO)
+    shot(188.0, SLABS, 3, SWAY, FULL)
+    shot(192.0, SLABS, 1, STEP, FULL)
+    shot(196.0, SLABS, 0, STEP, FULL_L)
+    shot(200.0, SLABS, 1, CHARLESTON2, LOW)
+    shot(204.0, SLABS, 2, CHARLESTON2, FULL)
+    shot(208.0, SLABS, 0, SALSA, FULL_R)
+    shot(212.0, SLABS, 1, SALSA, TORSO_L)
+    shot(216.0, SLABS, 3, SALSA, FULL)
+    shot(220.0, SLABS, 0, KICKS, LOW)
+    shot(224.0, SLABS, 1, KICKS, FULL_R)
+    shot(228.0, SLABS, 3, ARM, FULL)
+    // beams
+    shot(231.5, BEAMS, 0, WHIRL, FULL)
+    shot(244.5, BEAMS, 1, SALSA, FULL_L)
+    shot(256.5, BEAMS, 2, SALSA3, FULL_R)
+    // neon
+    shot(268.5, NEON, 0, TWIST2, FULL)
+    shot(276.5, NEON, 0, TWIST2, TORSO_L)
+    shot(284.5, NEON, 1, KICKS, WIDE)
+    shot(292.5, NEON, 0, SALSA2, LOW)
+    shot(300.5, NEON, 1, STEP, WIDE)
+    shot(308.5, NEON, 0, CHARLESTON, FULL_R)
+    // glass
+    shot(316.5, GLASS, 0, SWAY, FACE)
+    shot(324.5, GLASS, 1, SWAY, TORSO)
+    shot(332.5, GLASS, 2, WHIRL, FULL)
+    shot(340.5, GLASS, 0, WHIRL, BUST)
+    shot(348.5, GLASS, 1, SALSA, SIDE)
+    shot(356.5, GLASS, 2, SALSA, FACE)
+    shot(364.5, GLASS, 0, SALSA3, FULL_L)
+    shot(370.5, GLASS, 1, ARM, BUST)
+    // the crowd
+    shot(376.5, CROWD, 0, STEP, WIDE)
+    shot(380.5, CROWD, 1, STEP, HIGH)
+    shot(384.5, CROWD, 2, TWIST, FULL)
+    shot(388.5, CROWD, 3, TWIST, WIDE)
+    shot(392.5, CROWD, 0, KICKS, FULL_L)
+    shot(396.5, CROWD, 1, KICKS, WIDE)
+    shot(400.5, CROWD, 2, SALSA, LOW)
+    shot(404.5, CROWD, 3, SALSA, HIGH)
+    // the finale: everything again, faster and faster
+    shot(408.5, OPART, 2, TWIST, FULL)
+    shot(412.5, OPART, 3, TWIST, TORSO_L)
+    shot(414.5, TRAILS, 1, TWIST, FULL)
+    shot(416.5, OPART, 2, KICKS, FULL_R)
+    shot(420.5, SHADOWS, 0, KICKS, FULL_L)
+    shot(422.5, OPART, 3, KICKS, TORSO)
+    shot(424.5, SPARKS, 0, SALSA3, FULL)
+    shot(428.5, OPART, 2, SALSA3, FULL_L)
+    shot(430.5, SLABS, 0, SALSA3, FULL)
+    shot(432.5, OPART, 3, STEP, FULL)
+    shot(434.5, NEON, 0, STEP, LOW)
+    shot(436.5, CROWD, 0, STEP, WIDE)
+    shot(438.5, GLASS, 1, STEP, BUST)
+    shot(440.5, OPART, 2, SALSA2, LOW)
+    shot(442.5, TRAILS, 0, SALSA2, FULL)
+    shot(444.5, OPART, 3, SALSA2, FULL_R)
+    shot(446.5, SLABS, 1, SALSA2, FULL)
+    shot(448.5, MOIRE, 1, WHIRL, FULL)
+    shot(450.5, OPART, 2, WHIRL, TORSO)
+    shot(452.5, SAND, 0, WHIRL, FULL)
+    shot(453.5, TRAILS, 1, WHIRL, FULL)
+    shot(454.5, CROWD, 2, WHIRL, HIGH)
+    shot(455.5, OPART, 3, WHIRL, BUST)
+    shot(456.5, CREDITS, 0, WHIRL, FULL)
+]
+
+/// The block "Show" of common.glsl.
+@repr(C) pub struct Uniforms {
+    pub view: [f32; 16], pub eye: [f32; 4], pub right: [f32; 4], pub up: [f32; 4], pub ahead: [f32; 4], pub size: [f32; 4]
+    pub time: [f32; 4], pub sound: [f32; 4], pub shot: [f32; 4], pub hips: [f32; 4], pub dance: [f32; 4]
+    pub clips: [[i32; 4]; 16]
+}
+
+pub fn Uniforms.new(d: Dances) -> Uniforms {
+    let zero: [f32; 4] = [0.0; 4]
+    let clips: [[i32; 4]; 16] = [[0; 4]; 16]
+    for i in 0..CLIPS { clips[i] = [d.clips[i].first.to_i32(), d.clips[i].frames.to_i32(), d.clips[i].beats.to_i32(), 0] }
+    Uniforms {
+        view: [0.0; 16], eye: zero, right: zero, up: zero, ahead: zero, size: zero
+        time: zero, sound: zero, shot: zero, hips: zero, dance: zero, clips: clips
+    }
+}
+
+priv fn wave(x: f32) -> f32 { (x * 6.2831853).sin() }
+@inline priv fn vec4(v: V3, w: f32) -> [f32; 4] { [v.x, v.y, v.z, w] }
+
+/// Fills the uniform block for second t of the show and returns the number of the shot on screen.
+pub fn direct(score: sota.music.Score, d: Dances, t: f32, aspect: f32, mut u: Uniforms) -> u64 {
+    let beat = score.beat_at(t)
+    let n = SHOTS.len() - 1
+    while n > 0 && SHOTS[n].beat > beat { n -= 1 }
+    let s = SHOTS[n]
+    let v = VIEWS[s.view]
+    let next = if n + 1 < SHOTS.len() { SHOTS[n + 1].beat } else { score.beat_at(score.seconds) }
+    let intro = beat < 0.0              // the loader runs at 125 BPM
+    let in_seconds = if intro { beat - s.beat } else { (beat - s.beat) * (60.0 / 133.0) }
+    let in_beats = if intro { (beat - s.beat) / 0.48 } else { beat - s.beat }
+    let pulse = if intro { t / 0.48 } else if beat >= OFFBEAT { beat - 0.5 } else { beat }      // whole numbers are where the foot taps
+    let clip = d.clips[s.clip]
+    let length = clip.frames.to_f32()
+    let frame = if s.clip == HANDS { in_seconds * FPS } else { pulse * length / clip.beats.to_f32() }     // the dance goes on through the cuts
+    let f = frame % length
+    let i = clip.first + f.to_u64()
+    let h0 = d.hips[i].mix(d.hips[i + 1], f.fract())
+
+    let kick = (-4.5 * (pulse - pulse.floor())).exp()
+    let a = (v.yaw + v.spin * in_seconds) * 0.0174533
+    let dist = v.dist + v.dolly * in_seconds
+    let target = v3(h0.x, v.target, h0.z)
+    if v.target < 1.4 { target.y += (h0.y - 0.82) * 0.6 }             // follow jumps and floor work
+    let eye = v3(h0.x + a.sin() * dist, v.height + 0.03 * wave(t * 0.13), h0.z + a.cos() * dist)
+    let ahead = target.sub(eye).unit()
+    let right = ahead.cross(v3(0.012 * wave(t * 0.11), 1.0, 0.0)).unit()
+    let up = right.cross(ahead)
+    let fov = v.fov * (1.0 - 0.02 * kick)
+    let near: f32 = 0.05
+    let far: f32 = 80.0
+    let depth = (far + near) / (far - near)
+    let x = right.mul(1.0 / (fov * aspect))
+    let y = up.mul(1.0 / fov)
+    let back = -ahead.dot(eye)
+    u.view = [
+        x.x, y.x, ahead.x * depth, ahead.x,
+        x.y, y.y, ahead.y * depth, ahead.y,
+        x.z, y.z, ahead.z * depth, ahead.z,
+        -x.dot(eye), -y.dot(eye), back * depth - 2.0 * far * near / (far - near), back,
+    ]
+    u.eye = vec4(eye, 0.0)
+    u.right = vec4(right.mul(fov * aspect), 0.0)
+    u.up = vec4(up.mul(fov), 0.0)
+    u.ahead = vec4(ahead, 0.0)
+    u.hips = vec4(h0, 0.0)
+    u.size = [0.0, 0.0, aspect, fov]                        // the picture fills in its own size
+    u.time = [in_seconds, pulse, in_beats, t]
+    let moment = std.num.min((t * 100.0).to_u64(), score.loudness.len() - 1)
+    u.sound = [kick, score.loudness[moment], (-in_seconds * 9.0).exp(), score.seconds - t]
+    u.shot = [s.variant.to_f32(), n.to_f32(), (beat - s.beat) / (next - s.beat), next - beat]
+    u.dance = [frame, s.clip.to_f32(), pulse, 0.0]
+    n
+}

@@ -1,5 +1,11 @@
 #version 430
-layout(std140, binding = 0) uniform Show {
+#ifdef GL_ES                    // the web page (../../web): WebGL2 wants precisions, and takes its bindings from the program
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler2DArray;
+#define AT(place)
+#else
+#define AT(place) layout(place)
+#endif
+layout(std140) uniform Show {
     mat4 VP; vec4 eye, right, up, ahead, size, tm, snd, shot, hips, dnc; ivec4 clips[16];
 };
 #define T tm.x          // seconds in this shot

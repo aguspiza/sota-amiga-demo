@@ -1,22 +1,32 @@
 // Everything that turns the pose table into dancers. main.c glues: common, head, <scene's figure or blend>, tail.
 //@head
-layout(std430, binding = 0) readonly buffer Pose { vec4 pose[]; };
 layout(location = 0) in vec3 a_pos;     // hair: guide, node, side of the ribbon
 layout(location = 1) in vec3 a_nor;     // hair: offset from the guide (2), width
 layout(location = 2) in uvec4 a_bone;
 layout(location = 3) in vec4 a_weight;
-layout(location = 0) uniform int part;  // 0 body, 1 hair
+AT(location = 0) uniform int part;  // 0 body, 1 hair
 out vec3 v_pos, v_nor, v_rest;
 out vec4 v_tint;
 out float v_hair;
 struct Dancer { int clip; float frame; mat3 turn; vec3 at; vec4 tint; };
-const int BONES = 60, NODES = 9, STRIDE = 60 * 3 + 48 * 9;
+const int BONES = 60, NODES = 9, STRIDE = 60 * 3 + 64 * 9;
+#ifdef GL_ES                            // one row of the texture per frame
+uniform sampler2D t_pose;
+vec4 pose(int frame, int i) { return texelFetch(t_pose, ivec2(i, frame), 0); }
+#else
+layout(std430, binding = 0) readonly buffer Pose { vec4 poses[]; };
+vec4 pose(int frame, int i) { return poses[frame * STRIDE + i]; }
+#endif
+#if defined(GL_ES) && !defined(GL_ANGLE_clip_cull_distance)
+#define CUT_PIXELS                      // no clip planes: the pixels outside are thrown away
+out vec2 v_clip;
+#endif
 float point = 1.;                       // what a scene's deform() may set
 vec2 clip = vec2(1);
 mat3 yaw(float a) { float c = cos(a), s = sin(a); return mat3(c, 0, -s, 0, 1, 0, s, 0, c); }
 const mat3 MIRROR = mat3(1, 0, 0, 0, -1, 0, 0, 0, 1);
 const vec3 AWAY = vec3(0, -1e4, 0);
-const int TWIST = 0, STEP = 1, SALSA = 2, SALSA2 = 3, SPIN = 4, CHARLESTON = 5, CABBAGE = 6, KICKS = 7, WHIRL = 8, HIPS = 9, TURN = 10, LAMBADA = 11;
+const int SALSA2 = 5;                   // the dance steps are numbered in body.h
 Dancer star() { return Dancer(int(dnc.y), dnc.x, mat3(1), vec3(0), vec4(1)); }
 float at_beat(int c, float b) { return b * float(clips[c].y) / float(clips[c].z); }     // dance frame at a beat of the music
 //@tail
@@ -24,14 +34,14 @@ void main() {
     Dancer d = dancer(gl_InstanceID);
     d.frame = mod(d.frame, float(clips[d.clip].y));             // every step is a loop
     float k = fract(d.frame);
-    int a = (clips[d.clip].x + int(d.frame)) * STRIDE, b = a + STRIDE;
+    int a = clips[d.clip].x + int(d.frame), b = a + 1;
     vec3 p, n;
     v_hair = float(part);
     if (part == 0) {
         mat3x4 m = mat3x4(0);
         for (int i = 0; i < 4; i++) {
             int o = int(a_bone[i]) * 3;
-            for (int r = 0; r < 3; r++) m[r] += a_weight[i] * mix(pose[a + o + r], pose[b + o + r], k);
+            for (int r = 0; r < 3; r++) m[r] += a_weight[i] * mix(pose(a, o + r), pose(b, o + r), k);
         }
         p = vec4(a_pos, 1) * m; n = vec4(a_nor, 0) * m;
         v_rest = a_pos;
@@ -43,7 +53,7 @@ void main() {
              dw = vec4(-g * g, 3. * f * f - 4. * f, 4. * g - 3. * g * g, f * f);
         vec3 along = vec3(1e-5); p = vec3(0);
         for (int c = 0; c < 4; c++) {
-            int at = o + clamp(i + c - 1, 0, NODES - 1); vec3 q = mix(pose[a + at].xyz, pose[b + at].xyz, k);
+            int at = o + clamp(i + c - 1, 0, NODES - 1); vec3 q = mix(pose(a, at).xyz, pose(b, at).xyz, k);
             p += w[c] * q; along += dw[c] * q;
         }
         along = normalize(along);
@@ -61,7 +71,11 @@ void main() {
     v_pos = p; v_nor = n;
     gl_Position = project(p, gl_InstanceID);
     gl_PointSize = point;
+#ifdef CUT_PIXELS
+    v_clip = clip;
+#else
     gl_ClipDistance[0] = clip.x; gl_ClipDistance[1] = clip.y;
+#endif
 }
 //@solid
 in vec3 v_pos, v_nor, v_rest;
@@ -70,10 +84,17 @@ in float v_hair;
 layout(location = 0) out vec4 o_normal;
 layout(location = 1) out vec4 o_rest;
 layout(location = 2) out vec4 o_tint;
+#if defined(GL_ES) && !defined(GL_ANGLE_clip_cull_distance)
+#define CUT_PIXELS
+in vec2 v_clip;
+#endif
 void main() {
+#ifdef CUT_PIXELS
+    if (min(v_clip.x, v_clip.y) < 0.) discard;
+#endif
     vec3 n = normalize(v_nor), v = eye.xyz - v_pos;
     vec3 skull = normalize(v_rest - vec3(0, 1.506, .056));      // the scalp is hair too
-    float kind = v_hair > .5 || (v_rest.y > 1.5 && skull.y > .1 + .95 * max(skull.z, 0.)) ? .5 : 1.;
+    float kind = v_hair > .5 || (v_rest.y > 1.5 && skull.y > .1 + .86 * max(skull.z, 0.)) ? .5 : 1.;
     if (v_hair < .5 && !gl_FrontFacing && dot(n, v) < 0.) { kind = 0.; n = vec3(0, 1, 0); }     // the inside: a cut
     o_normal = vec4(n, 1); o_rest = vec4(v_rest, length(v)); o_tint = vec4(v_tint.rgb, kind);
 }
@@ -81,11 +102,11 @@ void main() {
 out vec2 uv;
 void main() { uv = vec2(gl_VertexID << 1 & 2, gl_VertexID & 2); gl_Position = vec4(uv * 2. - 1., 0, 1); }
 //@look
-layout(binding = 0) uniform sampler2D t_normal;
-layout(binding = 1) uniform sampler2D t_rest;
-layout(binding = 2) uniform sampler2D t_tint;
-layout(binding = 3) uniform sampler2D t_blend;
-layout(binding = 5) uniform sampler2DArray t_text;
+AT(binding = 0) uniform sampler2D t_normal;
+AT(binding = 1) uniform sampler2D t_rest;
+AT(binding = 2) uniform sampler2D t_tint;
+AT(binding = 3) uniform sampler2D t_blend;
+AT(binding = 5) uniform sampler2DArray t_text;
 in vec2 uv;
 out vec4 color;
 struct Figure { float a; vec3 n, rest, p, tint; float d, kind; };     // kind: 1 skin, .5 hair, 0 cut

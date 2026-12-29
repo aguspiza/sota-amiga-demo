@@ -9,6 +9,10 @@ A remake of **State of the Art** (Spaceballs, Amiga, The Party 1992) as a single
 silhouettes turned into a 3D dancer and today's effects. Fullscreen, four minutes, loops; Escape quits.
 Needs OpenGL 4.3.
 
+The same demo also comes as **one HTML page of at most 512 KB** (`web/build.sh` makes `sota512.html`), written in
+[Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly, for browsers with WebGL2. A click starts it in
+its window; the button in the corner or F takes it to the full screen.
+
 | 1992 | here |
 |---|---|
 | hands and two dancers in front of a purple light | light shafts, dust, a fist that opens finger by finger, the shadow bird |
@@ -36,9 +40,14 @@ graphic boldness) and see how far the picture goes with 512 KB and a GPU.
 4. **Hands are hands** — the fist of the intro opens into separate fingers, and the two hands never cut through each
    other.
 5. **The dance is human** — recognisable steps (twist, step-touch, salsa, kicks...) that repeat on the beat at a constant
-   speed and go on through the cuts; groups dance together. No web of skin stretches between the legs or under the arms,
-   no lock of hair whips about on its own, the hair covers the crown, and nobody squats.
+   speed and go on through the cuts; groups dance together. The foot that carries the body stays where it was put. No web
+   of skin stretches between the legs or under the arms, no lock of hair whips about on its own, no scalp shows through
+   the hair from any side, and nobody squats.
 6. **Runs** — it fills the screen, keeps moving, and Escape ends it.
+7. **The page is the same demo** — one file of ≤ 524,288 bytes that asks for nothing else, with the pictures and the sound
+   of the exe in every shot, in time with the sound. It fills the screen only when asked, and leaving the full screen
+   does not stop the show.
+   (`node tests/test_web.mjs`; the other promises: `python tests/test_demo.py`.)
 
 The dancer is a plain, featureless figure read as a silhouette, as in 1992: no costume (Gus's call).
 

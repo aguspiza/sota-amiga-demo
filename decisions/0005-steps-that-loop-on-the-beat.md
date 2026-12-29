@@ -12,7 +12,7 @@ stretching changed the speed of time by up to 30 % from one half beat to the nex
 
 ## Decision
 
-Twelve steps with a pulse of their own (twist, step-touch, salsa, cabbage patch, kicks, a whirl...), each a phrase of 4, 8 or
+Thirteen steps with a pulse of their own (twist, step-touch, salsa, cabbage patch, kicks, a whirl...), each a phrase of 4 to
 16 beats where the dancer comes back to the same pose. One constant speed per phrase, ends faded into each other, rotated
 in time so that the body rests on the beats. The dance follows the music, not the shot: a cut changes the camera and the
 dancer goes on. Groups move together.
@@ -20,7 +20,9 @@ dancer goes on. Groups move together.
 ## Alternatives discarded
 
 - Not a floor step (60_01, down in a wide lunge and up): it looped well, but the squat looked inhuman (Gus noticed). A
-  Charleston took its place, and the test now wants the hips above 75 cm in every step.
+  Charleston took its place, and the test wants the hips above 68 cm in every step (that one went down to 37).
+- Not every step near its own tempo: the Charleston was danced at 207 BPM and looked rushed and off the beat at 0.92 of
+  that. At 0.70 it makes one step per beat of the music.
 - Not time warping, however gentle: the eye catches it at once.
 - Not playing a clip backwards to bounce at its ends, as before: gravity gives it away.
 - Not procedural motion: repeats well, but looks like a robot.
@@ -28,4 +30,4 @@ dancer goes on. Groups move together.
 ## Consequences
 
 The steps were found by a search over 38 captures for phrases that close on themselves. A new one needs file, second, beats
-and speed in `tools/bake_dance.py`. The data went from 464 to 190 KB.
+and speed in `tools/bake_dance.py`. The data went from 464 to 183 KB. ADR 0007 tells how the present thirteen were chosen.

@@ -1,0 +1,34 @@
+/// The packed data of the page: see ../pack.py.
+namespace sota
+
+pub const LOADER_TUNE: u64 = 0
+pub const MAIN_TUNE: u64 = 1
+pub const BODY_DATA: u64 = 2
+pub const DANCE_DATA: u64 = 3
+pub const WORD_DATA: u64 = 4
+pub const SHADER_DATA: u64 = 5
+
+pub fn unpack(p: [u8]) -> Vec<Vec<u8>> {
+    let files: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < p.len() {
+        let size = u32_at(p, at)
+        let packed = u32_at(p, at + 4)
+        files.push(sota.lzma.decode(p[at + 10..at + 10 + packed], size, p[at + 8].to_u64(), p[at + 9].to_u64()))
+        at += 10 + packed
+    }
+    files
+}
+
+/// Where key is in text, from a place on; the end of the text if it is not there.
+priv fn find(text: [u8], key: [u8], from: u64) -> u64 {
+    for i in from..text.len() - key.len() { if text[i] == key[0] && text[i..i + key.len()] == key { return i } }
+    text.len()
+}
+
+/// One part of the shaders: what follows the line "//@name".
+pub fn part(shaders: [u8], name: str) -> [u8] {
+    let key = "//@$name\n"
+    let from = find(shaders, key, 0) + key.len()
+    shaders[from..find(shaders, "//@", from)]
+}

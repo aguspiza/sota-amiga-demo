@@ -1,0 +1,8 @@
+namespace sota.lzma
+
+test "decodes literals, matches and repeated distances" {
+    // python: lzma.compress(text, FORMAT_RAW, filters=[{'id': FILTER_LZMA1, 'lc': 3, 'lp': 0, 'pb': 0}])
+    let packed: [u8; 42] = [0, 57, 157, 241, 113, 123, 31, 200, 192, 19, 8, 146, 100, 247, 55, 84, 144, 32, 85, 31, 161, 221, 157, 187, 236, 156, 167, 79, 10, 62, 5, 96, 243, 19, 236, 227, 1, 159, 253, 206, 96, 0]
+    let text = "state of the art, state of the art; the art of the state, the art of the state of the art"
+    assert decode(packed, text.len(), 3, 0).to_str()? == text
+}

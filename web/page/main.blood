@@ -1,0 +1,117 @@
+/// The functions that shell.html calls. All the state of the demo is one value behind a handle.
+namespace page
+
+priv struct Demo {
+    files: Vec<Vec<u8>>, body: sota.Body, dances: sota.Dances, score: sota.music.Score, picture: Picture, uniforms: sota.Uniforms
+    dances_left: bool, sound_left: bool, loaded: bool, timed: u64, warm: [bool; 15]
+    lag: f64
+}
+
+/// Unpacks the data and starts the browser compiling. w, h: size of the canvas.
+@export("demo_new")
+pub fn demo_new(packed: [u8], w: u32, h: u32) -> u64 needs { Gl } {
+    let files = sota.unpack(packed)
+    let picture = Picture.new(files[sota.SHADER_DATA])
+    picture.screen_w = w.to_u64()
+    picture.screen_h = h.to_u64()
+    let body = sota.Body.new(files[sota.BODY_DATA])
+    let dances = sota.Dances.new(files[sota.DANCE_DATA])
+    let score = sota.music.Score.new(files[sota.LOADER_TUNE].clone(), files[sota.MAIN_TUNE].clone())
+    std.hot.box_new(Demo {
+        uniforms: sota.Uniforms.new(dances), files: files, body: body, dances: dances, score: score, picture: picture
+        dances_left: true, sound_left: true, loaded: false, timed: 0, warm: [false; 15], lag: 0.0
+    })
+}
+
+/// The canvas has a new size.
+@export("demo_resize")
+pub fn demo_resize(handle: u64, w: u32, h: u32) {
+    let d: Demo = std.hot.box_take(handle)
+    d.picture.screen_w = w.to_u64()
+    d.picture.screen_h = h.to_u64()
+    d.picture.w = 0                     // so that the next cut makes a new one
+    d.picture.last_shot = std.u64.MAX
+    std.hot.box_put(handle, move d)
+}
+
+priv fn Demo.show(mut d: Demo, t: f32) -> u64 { sota.direct(d.score, d.dances, t, d.picture.screen_w.to_f32() / d.picture.screen_h.to_f32(), mut d.uniforms) }
+
+/// Times one shot, a few times until its scene is warm (drivers finish compiling on first use).
+priv fn Demo.calibrate(mut d: Demo, shot: u64) needs { Gl, Page } {
+    let s = sota.SHOTS[shot]
+    let start = sota.music.MAIN_AT + s.beat
+    if s.beat >= 0.0 { start = d.score.second_of(s.beat) }
+    let n = d.show(start + 0.3)
+    d.picture.set_size(d.picture.screen_w / 2, sota.SCENES[s.scene].mode)
+    let best: f32 = 1.0e9
+    for _ in 0..(if d.warm[s.scene] { 2u64 } else { 4 }) {
+        Page.wait_for_gpu()
+        let from = Page.now()
+        d.picture.draw(n, mut d.uniforms)
+        Page.wait_for_gpu()
+        best = best.min(((Page.now() - from) * 1000.0).to_f32())
+    }
+    d.warm[s.scene] = true
+    d.picture.set_cost(shot, best)
+}
+
+/// Prepares the demo a little more, for a few hundredths of a second; 0..1 says how much is ready. async: the browser
+/// can say whether a program is compiled.
+@export("demo_work")
+pub fn demo_work(handle: u64, async: u32) -> f32 needs { Gl, Page } {
+    let d: Demo = std.hot.box_take(handle)
+    let done: f32 = 0.0
+    if d.dances_left {
+        d.dances_left = d.dances.work(d.body, d.files[sota.DANCE_DATA])
+        done = 0.25 * d.dances.ready().to_f32() / sota.CLIPS.to_f32()
+    } else if d.sound_left {
+        let part = d.score.work()
+        if part >= 1.0 {
+            Page.sound(d.score.left[0..d.score.frames()], d.score.right[0..d.score.frames()])
+            d.score.left = []
+            d.score.right = []
+            d.sound_left = false
+        }
+        done = 0.25 + 0.25 * part
+    } else if !d.loaded {
+        let part = d.picture.programs_ready(async == 0)
+        if part >= 1.0 {
+            d.picture.load(d.body, d.dances, d.files[sota.WORD_DATA])
+            d.dances.pose = []
+            d.files = []
+            d.loaded = true
+        }
+        done = 0.5 + 0.25 * part
+    } else if d.timed < sota.SHOTS.len() {
+        d.calibrate(d.timed)
+        d.timed += 1
+        done = 0.75 + 0.25 * d.timed.to_f32() / sota.SHOTS.len().to_f32()
+    } else { done = 1.0 }
+    std.hot.box_put(handle, move d)
+    done
+}
+
+/// Draws the show at the moment the listener hears. now: the clock; played: seconds of sound that have been heard.
+@export("demo_frame")
+pub fn demo_frame(handle: u64, now: f64, played: f64) needs { Gl, Page } {
+    let d: Demo = std.hot.box_take(handle)
+    // the position of the sound moves in coarse steps, so the clock carries it and the measured lag is only averaged in
+    let behind = now - played
+    d.lag = if played > 0.25 { d.lag + (behind - d.lag) * 0.05 } else { behind }
+    let t = ((now - d.lag).max(0.0) % d.score.seconds.to_f64()).to_f32()
+    let n = d.show(t)
+    d.picture.adapt(n, Page.has_timers() == 1)
+    d.picture.draw(n, mut d.uniforms)
+    std.hot.box_put(handle, move d)
+}
+
+/// Draws second t of the show in a picture of a given width: for stills and tests.
+@export("demo_still")
+pub fn demo_still(handle: u64, t: f32, width: u32) -> u32 needs { Gl } {
+    let d: Demo = std.hot.box_take(handle)
+    let n = d.show(t)
+    d.picture.set_size(width.to_u64(), sota.SCENES[sota.SHOTS[n].scene].mode)
+    d.picture.draw(n, mut d.uniforms)
+    std.hot.box_put(handle, move d)
+    n.to_u32()
+}

@@ -1,0 +1,3 @@
+/// "State of the Art 512K" without its machine: unpacks the data, plays the modules, moves the dancer and
+/// follows the script. Nothing here knows about a browser, so all of it is tested as a native program.
+Package { name: "sota", src: ".", caps: [] }

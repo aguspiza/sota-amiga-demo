@@ -7,7 +7,7 @@ Dancer dancer(int i) {
         if (VAR == 1) {
             d.turn = yaw(s * 1.15 - .5 * T * .25);
             d.at = vec3(-s * (.95 - .45 * meet), 0, s * .12);
-            if (i == 1) { d.clip = LAMBADA; d.frame = at_beat(d.clip, dnc.z); }
+            if (i == 1) { d.clip = SALSA2; d.frame = at_beat(d.clip, dnc.z); }
         } else {
             d.at = vec3(-s * .5, 0, -s * .3) ;
             if (i == 1) d.turn = yaw(-.7);
@@ -33,7 +33,7 @@ float dust(vec2 p) {                    // round motes, some out of focus
 void main() {
     vec3 rd = ray(uv);
     Figure f = figure(uv);
-    vec2 light = vec2(.5 + .16 * sin(T * .35 + VAR), .58 + .06 * sin(T * .5));
+    vec2 light = vec2(.5 + .16 * sin(T * .35 + shot.x), .58 + .06 * sin(T * .5));
     float shafts = 0., j = hash(gl_FragCoord.xy + snd.w);
     for (int i = 0; i < 32; i++) {
         vec2 q = mix(uv, light, (float(i) + j) / 32. * .9);

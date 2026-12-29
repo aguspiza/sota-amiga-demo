@@ -3,6 +3,7 @@
  *   harness beats                       -> "second beat" of every row
  *   harness frames W H PIC_W t0 t1 ...  -> one bottom-up RGB24 picture per time
  *   harness mask W H PIC_W t0 t1 ...   -> one bottom-up grey picture per time: which pixels belong to a dancer
+ *   harness heads W H                   -> f32 pictures of her head, 8 sides in each of 4 dances: where on the resting body (3; hair has y <= 1), light (0: nothing there)
  *   harness bones                       -> f32 position of the 22 tracked bones in every frame of every dance
  *   harness hands                       -> "second centimetres" between the two hands of the intro
  *   harness skin                        -> per dance: longest edge of any skin triangle in cm, and between which rest points
@@ -11,6 +12,7 @@
  *   harness bench W H PIC_W t0 t1 ...   -> "t ms" per time, GPU included
  *   harness pace W H PIC_W              -> every shot at the size the demo would pick: "second scene width ms"
  *   harness video W H PIC_W t0 count    -> count pictures at 60 fps from t0
+ *   harness words                       -> every word as drawn by Windows, 1024x256 grey each: assets/words.png, for the web page
  */
 #define WinMain demo_main
 #include <windows.h>
@@ -87,6 +89,51 @@ int main(int argc, char **argv)
         unpack_mesh(asset("body.bin")); plant_hair(); unpack_dances(asset("dance.bin"));
         for (t = 0; t < show_seconds; t += .02f) { const Shot *s = direct(t); if (u.shot[1] != last) printf("%.2f %s %d\n", t, scenes[s->scene].file, s->variant); last = u.shot[1]; }
         printf("%.2f end 0\n", show_seconds);
+        return 0;
+    }
+    if (!strcmp(argv[1], "words")) {
+        static uint8_t all[31 * 256 * 1024];
+        win = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 64, 64, 0, 0, 0, 0);
+        unpack_mesh(asset("body.bin")); plant_hair(); unpack_dances(asset("dance.bin"));
+        init_gl(GetDC(win), 64, 64);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1); glActiveTexture(GL_TEXTURE0 + T_TEXT);
+        glGetTexImage(GL_TEXTURE_2D_ARRAY, 0, GL_RED, GL_UNSIGNED_BYTE, all);
+        fwrite(all, 1, sizeof all, stdout);
+        return 0;
+    }
+    if (!strcmp(argv[1], "heads")) {
+        static const int dances[] = { STEP, CHARLESTON2, WHIRL, TWIST };
+        static const V3 sides[] = { { 0, .9f, .75f }, { .8f, .55f, .25f }, { 0, .25f, .95f }, { .95f, .2f, 0 }, { 0, 1.2f, .15f }, { 0, .7f, -.7f }, { -.55f, .7f, .55f }, { -.6f, .5f, -.6f } };
+        M3 head[4]; V3 at[4]; float *rest, *normal; int k;
+        w = atoi(argv[2]); h = atoi(argv[3]); rest = malloc(w * h * 16); normal = malloc(w * h * 16);
+        unpack_mesh(asset("body.bin")); plant_hair(); unpack_dances(asset("dance.bin"));
+        for (i = 0; i < 4; i++) {
+            float (*m)[4] = pose + (size_t)(clip_first[dances[i]] + 20) * STRIDE + 5 * 3;
+            for (k = 0; k < 3; k++) { memcpy(&head[i].x + k, m[k], 12); (&at[i].x)[k] = m[k][3]; }
+        }
+        win = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, w, h, 0, 0, 0, 0);
+        init_gl(GetDC(win), w, h); set_picture(w, M_ADD);
+        for (i = 0; i < 4; i++) for (j = 0; j < 8; j++) {
+            V3 centre = add(at[i], turn(&head[i], skull)), out = turn(&head[i], unit(sides[j])), eye = add(centre, mul(out, 1.1f)), ahead = mul(out, -1);
+            V3 right = unit(cross(ahead, fabsf(ahead.y) > .95f ? v3(0, 0, -1) : v3(0, 1, 0))), up = cross(right, ahead); float high = .2f, wide = high * w / h, zero[4] = { 0 };
+            for (k = 0; k < 3; k++) {
+                u.view[k * 4] = (&right.x)[k] / wide; u.view[k * 4 + 1] = (&up.x)[k] / high; u.view[k * 4 + 2] = (&ahead.x)[k] * 1.01f; u.view[k * 4 + 3] = (&ahead.x)[k];
+                u.eye[k] = (&eye.x)[k];
+            }
+            u.view[12] = -dot(right, eye) / wide; u.view[13] = -dot(up, eye) / high; u.view[14] = -dot(ahead, eye) * 1.01f - .1f; u.view[15] = -dot(ahead, eye);
+            u.dance[0] = 20; u.dance[1] = dances[i];
+            glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof u, &u); glViewport(0, 0, w, h);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo[F_FIGURE_MS]);
+            for (k = 0; k < 3; k++) glClearBufferfv(GL_COLOR, k, zero);
+            glClear(GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST);
+            glUseProgram(figure_prog[TRAILS]); draw_dancers(0, 1, 0);       /* the plain dancer */
+            resolve(F_FIGURE_MS, F_FIGURE, 3);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo[F_FIGURE]);
+            glReadBuffer(GL_COLOR_ATTACHMENT0 + T_REST); glReadPixels(0, 0, w, h, GL_RGBA, GL_FLOAT, rest);
+            glReadBuffer(GL_COLOR_ATTACHMENT0 + T_NORMAL); glReadPixels(0, 0, w, h, GL_RGBA, GL_FLOAT, normal);
+            for (k = 0; k < w * h; k++) { float *n = normal + k * 4; rest[k * 4 + 3] = n[3] > 0 ? .3f + .7f * fabsf(dot(v3(n[0], n[1], n[2]), out)) : 0; }
+            fwrite(rest, 16, w * h, stdout);
+        }
         return 0;
     }
     video = !strcmp(argv[1], "video"); bench = !strcmp(argv[1], "bench"); w = atoi(argv[2]); h = atoi(argv[3]);

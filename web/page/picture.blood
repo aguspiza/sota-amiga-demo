@@ -1,0 +1,308 @@
+/// Everything on screen: a G-buffer of dancers, a second pass that adds up light or ink, and one full-screen shader
+/// per scene that turns both into a picture.
+namespace page
+
+// textures, also their units
+priv const T_NORMAL: u64 = 0
+priv const T_REST: u64 = 1
+priv const T_TINT: u64 = 2
+priv const T_BLEND: u64 = 3
+priv const T_HDR: u64 = 4
+priv const T_TEXT: u64 = 5
+priv const T_POSE: u64 = 6
+priv const MS_DEPTH: u64 = 4            // the multisampled buffer that has no texture
+
+priv const F_FIGURE_MS: u64 = 0
+priv const F_FIGURE: u64 = 1
+priv const F_BLEND_MS: u64 = 2
+priv const F_BLEND: u64 = 3
+priv const F_HDR: u64 = 4
+priv const SAMPLES: u32 = 4
+priv const WORDS: u32 = 31
+priv const QUERIES: u64 = 4
+
+@derive(Copy) priv struct Program { id: u32, part: u32 }
+@derive(Copy) priv struct Question { id: u32, width: f32, shot: u64 }          // to the GPU: how long did this frame take?
+
+pub struct Picture {
+    pub w: u64, pub h: u64, priv ink: bool                                      // the picture; the last pass scales it to the screen
+    pub screen_w: u64, pub screen_h: u64
+    priv tex: [u32; 7], priv fbo: [u32; 5], priv buffers: [u32; 5], priv uniform_buffer: u32
+    priv figure: Vec<Program>, priv blend: Vec<Program>, priv scene: Vec<Program>, priv post: Program
+    priv lod: [sota.Range; 2], priv hair: [sota.Range; 2]
+    priv cost: Vec<f32>                                                         // milliseconds per million pixels of each shot
+    priv questions: Vec<Question>, priv asked: u64, priv last_shot: u64
+}
+
+priv fn u(x: u64) -> u32 { x.to_u32() }
+
+// ---- programs ----
+
+priv fn compile(kind: u32, shaders: [u8], parts: Vec<str>) -> u32 needs { Gl } {
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(sota.part(shaders, "common.all"))
+    for p in parts { text.push_bytes(sota.part(shaders, p)) }
+    let s = Gl.create_shader(kind)
+    Gl.shader_source(s, text.view_of())
+    Gl.compile_shader(s)
+    s
+}
+
+priv fn link(vert: u32, frag: u32) -> Program needs { Gl } {
+    let p = Gl.create_program()
+    Gl.attach_shader(p, vert)
+    Gl.attach_shader(p, frag)
+    Gl.link_program(p)
+    Program { id: p, part: NONE }
+}
+
+/// The browser compiles in the background while the rest of the demo is prepared.
+pub fn Picture.new(shaders: [u8]) -> Picture needs { Gl } {
+    let screen = compile(VERTEX_SHADER, shaders, ["figure.screen"])
+    let solid = compile(FRAGMENT_SHADER, shaders, ["figure.solid"])
+    let nothing = Program { id: NONE, part: NONE }
+    let empty = sota.Range { first_vertex: 0, first_index: 0, indices: 0, vertices: 0 }
+    let p = Picture {
+        w: 0, h: 0, ink: false, screen_w: 0, screen_h: 0
+        tex: [NONE; 7], fbo: [NONE; 5], buffers: [NONE; 5], uniform_buffer: NONE
+        figure: [], blend: [], scene: [], post: link(screen, compile(FRAGMENT_SHADER, shaders, ["post.scene"]))
+        lod: [empty, empty], hair: [empty, empty], cost: Vec.filled(sota.SHOTS.len(), 0.0), questions: [], asked: 0, last_shot: std.u64.MAX
+    }
+    for i in 0..sota.SCENE_COUNT {
+        let s = sota.SCENES[i]
+        let f = sota.scene_name(i)
+        p.scene.push(link(screen, compile(FRAGMENT_SHADER, shaders, ["figure.look", "$f.scene"])))
+        p.figure.push(if s.figs == 0 { nothing } else { link(compile(VERTEX_SHADER, shaders, ["figure.head", "$f.figure", "figure.tail"]), solid) })
+        p.blend.push(if s.kind == sota.NOTHING { nothing } else {
+            let parts: Vec<str> = ["figure.head", "$f.blend"]
+            if s.kind != sota.BOXES { parts.push("figure.tail") }
+            link(compile(VERTEX_SHADER, shaders, parts), compile(FRAGMENT_SHADER, shaders, ["$f.light"]))
+        })
+    }
+    p
+}
+
+priv fn finish_program(mut p: Program, wait: bool) -> bool needs { Gl } {
+    if p.id == NONE || p.part != NONE { return true }
+    if !wait && Gl.get_program_parameter(p.id, COMPLETION_STATUS) == 0 { return false }
+    assert Gl.get_program_parameter(p.id, LINK_STATUS) == 1
+    Gl.use_program(p.id)
+    for t in [(T_NORMAL, "t_normal"), (T_REST, "t_rest"), (T_TINT, "t_tint"), (T_BLEND, "t_blend"), (T_HDR, "t_hdr"), (T_TEXT, "t_text"), (T_POSE, "t_pose")] {
+        Gl.uniform_1i(Gl.get_uniform_location(p.id, t.1), u(t.0))
+    }
+    p.part = Gl.get_uniform_location(p.id, "part")
+    true
+}
+
+/// How many programs are ready, 0..1. wait: this browser cannot say, so wait for the next one.
+pub fn Picture.programs_ready(mut p: Picture, wait: bool) -> f32 needs { Gl } {
+    let ready: u64 = 0
+    if finish_program(mut p.post, wait) { ready += 1 }
+    for i in 0..sota.SCENE_COUNT {
+        if finish_program(mut p.scene[i], wait) && finish_program(mut p.figure[i], wait) && finish_program(mut p.blend[i], wait) { ready += 1 }
+        else if wait { break }
+    }
+    ready.to_f32() / (sota.SCENE_COUNT + 1).to_f32()
+}
+
+// ---- pictures and buffers ----
+
+priv fn Picture.bind(p: Picture, t: u64) needs { Gl } {
+    Gl.active_texture(TEXTURE0 + u(t))
+    Gl.bind_texture(TEXTURE_2D, p.tex[t])
+}
+
+/// Internal picture size. Light adds up well enough in 11 bits, at half the cost; ink that is multiplied many times
+/// needs 16.
+pub fn Picture.set_size(mut p: Picture, width: u64, mode: u64) needs { Gl } {
+    let w = std.num.min(width, p.screen_w)
+    let ink = mode == sota.MULTIPLY
+    if w == p.w && ink == p.ink { return }
+    p.ink = ink
+    p.w = w
+    p.h = (w.to_f32() * p.screen_h.to_f32() / p.screen_w.to_f32() + 0.5).to_u64()
+    let blend = if ink { RGBA16F } else { R11F_G11F_B10F }
+    let format: [u32; 5] = [RGBA16F, RGBA16F, RGBA8, blend, R11F_G11F_B10F]
+    for i in 0..=T_HDR {
+        let (outside, kind) = if format[i] == RGBA8 { (RGBA, UNSIGNED_BYTE) } else if format[i] == RGBA16F { (RGBA, FLOAT) } else { (RGB, FLOAT) }
+        p.bind(i)
+        Gl.tex_image_2d(TEXTURE_2D, 0, format[i], u(p.w), u(p.h), 0, outside, kind, NONE)
+        Gl.generate_mipmap(TEXTURE_2D)
+        Gl.bind_renderbuffer(RENDERBUFFER, p.buffers[i])
+        Gl.renderbuffer_storage(RENDERBUFFER, SAMPLES, if i == MS_DEPTH { DEPTH_COMPONENT24 } else { format[i] }, u(p.w), u(p.h))
+    }
+}
+
+priv fn wrap_and_filter(target: u32, smooth: u32) needs { Gl } {
+    Gl.tex_parameter(target, MIN_FILTER, smooth)
+    Gl.tex_parameter(target, MAG_FILTER, if smooth == NEAREST { NEAREST } else { LINEAR })
+    Gl.tex_parameter(target, WRAP_S, CLAMP_TO_EDGE)
+    Gl.tex_parameter(target, WRAP_T, CLAMP_TO_EDGE)
+}
+
+priv fn Picture.make_targets(mut p: Picture) needs { Gl } {
+    for i in 0..7u64 { p.tex[i] = Gl.create_texture() }
+    for i in 0..5u64 {
+        p.fbo[i] = Gl.create_framebuffer()
+        p.buffers[i] = Gl.create_renderbuffer()
+    }
+    p.set_size(p.screen_w / 2, sota.ADD)                    // a buffer cannot be attached before it has a size
+    for i in 0..=T_HDR {
+        p.bind(i)
+        wrap_and_filter(TEXTURE_2D, if i < T_BLEND { LINEAR } else { LINEAR_MIPMAP_LINEAR })
+    }
+    for i in 0..3u64 {
+        Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_FIGURE_MS])
+        Gl.framebuffer_renderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT0 + u(i), RENDERBUFFER, p.buffers[i])
+        Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_FIGURE])
+        Gl.framebuffer_texture(FRAMEBUFFER, COLOR_ATTACHMENT0 + u(i), TEXTURE_2D, p.tex[i], 0)
+    }
+    Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_FIGURE_MS])
+    Gl.framebuffer_renderbuffer(FRAMEBUFFER, DEPTH_ATTACHMENT, RENDERBUFFER, p.buffers[MS_DEPTH])
+    Gl.draw_buffers(0, 3)
+    Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_BLEND_MS])
+    Gl.framebuffer_renderbuffer(FRAMEBUFFER, COLOR_ATTACHMENT0, RENDERBUFFER, p.buffers[T_BLEND])
+    Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_BLEND])
+    Gl.framebuffer_texture(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, p.tex[T_BLEND], 0)
+    Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_HDR])
+    Gl.framebuffer_texture(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, p.tex[T_HDR], 0)
+    Gl.bind_framebuffer(FRAMEBUFFER, NONE)
+}
+
+/// Hands the dancer, the dances and the words over to the GPU.
+pub fn Picture.load(mut p: Picture, b: sota.Body, d: sota.Dances, words: [u8]) needs { Gl } {
+    p.lod = b.lod
+    p.hair = b.hair
+    p.make_targets()
+    p.bind(T_POSE)
+    Gl.tex_floats(TEXTURE_2D, RGBA32F, u(sota.STRIDE), u(d.hips.len()), RGBA, d.pose)
+    wrap_and_filter(TEXTURE_2D, NEAREST)
+    Gl.active_texture(TEXTURE0 + u(T_TEXT))
+    Gl.bind_texture(TEXTURE_2D_ARRAY, p.tex[T_TEXT])
+    Gl.tex_layers(TEXTURE_2D_ARRAY, R8, 1024, 256, WORDS, RED, words)
+    Gl.generate_mipmap(TEXTURE_2D_ARRAY)
+    wrap_and_filter(TEXTURE_2D_ARRAY, LINEAR_MIPMAP_LINEAR)
+    Gl.bind_vertex_array(Gl.create_vertex_array())
+    Gl.bind_buffer(ARRAY_BUFFER, Gl.create_buffer())
+    Gl.vertex_data(ARRAY_BUFFER, b.vertices, 32)
+    Gl.bind_buffer(ELEMENT_ARRAY_BUFFER, Gl.create_buffer())
+    Gl.index_data(ELEMENT_ARRAY_BUFFER, b.indices, 2)
+    Gl.vertex_attrib_pointer(0, 3, FLOAT, 0, 32, 0)
+    Gl.vertex_attrib_pointer(1, 3, FLOAT, 0, 32, 12)
+    Gl.vertex_attrib_i_pointer(2, 4, UNSIGNED_BYTE, 32, 24)
+    Gl.vertex_attrib_pointer(3, 4, UNSIGNED_BYTE, 1, 32, 28)
+    for i in 0..4u32 { Gl.enable_vertex_attrib_array(i) }
+    p.uniform_buffer = Gl.create_buffer()
+    Gl.bind_buffer_base(UNIFORM_BUFFER, 0, p.uniform_buffer)
+    for _ in 0..QUERIES { p.questions.push(Question { id: Gl.create_query(), width: 0.0, shot: 0 }) }
+}
+
+// ---- one frame ----
+
+/// Echoes never show the inside of the body and need less hair.
+priv fn Picture.draw_dancers(p: Picture, prog: Program, l: u64, n: u64, echo: bool) needs { Gl } {
+    for i in 0..2u64 {
+        let r = if i == 0 { p.lod[l] } else { p.hair[l] }
+        Gl.uniform_1i(prog.part, u(i))
+        if echo && i == 0 { Gl.enable(CULL_FACE) } else { Gl.disable(CULL_FACE) }
+        let indices = if echo && i == 1 { r.indices / sota.STRANDS * sota.ECHO_STRANDS } else { r.indices }
+        Gl.draw_elements_instanced(TRIANGLES, u(indices), UNSIGNED_SHORT, u(r.first_index * 2), u(n))
+    }
+}
+
+priv fn Picture.resolve(p: Picture, from: u64, to: u64, attachments: u32) needs { Gl } {
+    Gl.bind_framebuffer(READ_FRAMEBUFFER, p.fbo[from])
+    Gl.bind_framebuffer(DRAW_FRAMEBUFFER, p.fbo[to])
+    for i in 0..attachments {
+        Gl.read_buffer(COLOR_ATTACHMENT0 + i)
+        Gl.draw_buffers(i, i + 1)
+        Gl.blit(0, 0, u(p.w), u(p.h), 0, 0, u(p.w), u(p.h), COLOR_BUFFER_BIT, NEAREST)
+    }
+}
+
+/// Draws shot n, which u describes (see sota.direct), at the size the picture has now.
+pub fn Picture.draw(mut p: Picture, n: u64, mut uniforms: sota.Uniforms) needs { Gl } {
+    let at = sota.SHOTS[n].scene
+    let s = sota.SCENES[at]
+    p.set_size(p.w, s.mode)
+    uniforms.size[0] = p.w.to_f32()
+    uniforms.size[1] = p.h.to_f32()
+    Gl.bind_buffer(UNIFORM_BUFFER, p.uniform_buffer)
+    Gl.uniform_data(UNIFORM_BUFFER, uniforms, u(std.mem.size_of<sota.Uniforms>()))
+    Gl.viewport(0, 0, u(p.w), u(p.h))
+    if s.figs > 0 {
+        Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_FIGURE_MS])
+        for i in 0..3u32 { Gl.clear_buffer(COLOR, i, 0.0) }
+        Gl.clear(DEPTH_BUFFER_BIT)
+        for what in [DEPTH_TEST, CLIP_DISTANCE0, CLIP_DISTANCE0 + 1] { Gl.enable(what) }
+        Gl.use_program(p.figure[at].id)
+        p.draw_dancers(p.figure[at], s.lod, s.figs, false)
+        for what in [DEPTH_TEST, CLIP_DISTANCE0, CLIP_DISTANCE0 + 1] { Gl.disable(what) }
+        p.resolve(F_FIGURE_MS, F_FIGURE, 3)
+    }
+    if s.kind != sota.NOTHING {
+        Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_BLEND_MS])
+        Gl.clear_buffer(COLOR, 0, s.clear)
+        Gl.enable(BLEND)
+        Gl.blend_equation(if s.mode == sota.MAX { MAX } else { FUNC_ADD })
+        if s.mode == sota.MULTIPLY { Gl.blend_func(DST_COLOR, ZERO) } else { Gl.blend_func(ONE, ONE) }
+        Gl.use_program(p.blend[at].id)
+        if s.kind == sota.BODY { p.draw_dancers(p.blend[at], s.lod, s.blends, true) }
+        else if s.kind == sota.BOXES { Gl.draw_arrays_instanced(TRIANGLES, 0, 36, u(s.blends)) }
+        else {
+            Gl.uniform_1i(p.blend[at].part, 0)
+            Gl.draw_arrays_instanced(POINTS, u(p.lod[0].first_vertex), u(p.lod[0].vertices), u(s.blends))
+        }
+        Gl.disable(BLEND)
+        p.resolve(F_BLEND_MS, F_BLEND, 1)
+        p.bind(T_BLEND)
+        Gl.generate_mipmap(TEXTURE_2D)
+    }
+    Gl.disable(CULL_FACE)
+    Gl.bind_framebuffer(FRAMEBUFFER, p.fbo[F_HDR])
+    Gl.use_program(p.scene[at].id)
+    Gl.draw_arrays(TRIANGLES, 0, 3)
+    p.bind(T_HDR)
+    Gl.generate_mipmap(TEXTURE_2D)
+    Gl.bind_framebuffer(FRAMEBUFFER, NONE)
+    Gl.viewport(0, 0, u(p.screen_w), u(p.screen_h))
+    Gl.use_program(p.post.id)
+    Gl.draw_arrays(TRIANGLES, 0, 3)
+}
+
+// ---- a picture as large as this GPU can draw in time ----
+
+priv const BUDGET: f32 = 11.5           // milliseconds
+priv fn Picture.pixels(p: Picture, w: f32) -> f32 { w * w * p.screen_h.to_f32() / p.screen_w.to_f32() * 1.0e-6 }
+
+/// The widest picture that should fit the budget in this shot.
+priv fn Picture.width_for(p: Picture, shot: u64) -> u64 {
+    let step = p.screen_w / 20
+    let w = (BUDGET / p.cost[shot] * 1.0e6 * p.screen_w.to_f32() / p.screen_h.to_f32()).sqrt()
+    std.num.clamp((w / step.to_f32()).to_u64(), 8, 20) * step
+}
+
+pub fn Picture.set_cost(mut p: Picture, shot: u64, ms: f32) { p.cost[shot] = ms / p.pixels(p.w.to_f32()) }
+
+/// The picture may only change size on a cut, where nobody can see it. The GPU's timer keeps the costs up to date.
+pub fn Picture.adapt(mut p: Picture, shot: u64, timers: bool) needs { Gl } {
+    if timers {
+        if p.asked > 0 { Gl.end_query(TIME_ELAPSED) }
+        for i in 0..QUERIES {
+            let q = p.questions[i]
+            if q.width == 0.0 || Gl.get_query_parameter(q.id, QUERY_RESULT_AVAILABLE) == 0.0 { continue }
+            let ms = (Gl.get_query_parameter(q.id, QUERY_RESULT) * 1.0e-6).to_f32()
+            p.cost[q.shot] += (ms / p.pixels(q.width) - p.cost[q.shot]) * 0.05
+            p.questions[i].width = 0.0
+        }
+    }
+    if shot != p.last_shot { p.set_size(p.width_for(shot), sota.SCENES[sota.SHOTS[shot].scene].mode) }
+    p.last_shot = shot
+    if timers {
+        let i = p.asked % QUERIES
+        p.questions[i].width = p.w.to_f32()
+        p.questions[i].shot = shot
+        Gl.begin_query(TIME_ELAPSED, p.questions[i].id)
+        p.asked += 1
+    }
+}

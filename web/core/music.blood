@@ -1,0 +1,362 @@
+/// A ProTracker player, and the soundtrack made with it. It renders whole modules at load time and writes down
+/// when every row was played, so that the picture can follow the music.
+///
+/// Paula held each sample until the next one (a staircase) and that brightness is part of the sound, so the mix
+/// runs at 4x the output rate with no interpolation and a windowed sinc brings it down to 44.1 kHz.
+namespace sota.music
+
+pub const RATE: u64 = 44100
+pub const MAIN_AT: f32 = 25.0           // second where the main tune starts
+pub const END_HOLD: f32 = 6.0           // seconds the credits stay after it
+priv const MAX_SECONDS: u64 = 245
+priv const OVER: u64 = 4
+priv const TAPS: u64 = 64
+priv const RING: u64 = 256              // and once more after it, so that the last TAPS are always in one piece
+
+@derive(Copy) pub struct Row { pub time: f32, pub beat: f32, pub pos: u64, pub row: u64 }
+
+@derive(Copy, Default) priv struct Channel {
+    data: u64, len: u64, loop_from: u64, loop_len: u64      // what it plays, in bytes of the module; data 0 is nothing
+    at: f64, step: f64
+    sample: u64, offset: u64, loop_row: u64
+    period: i64, target: i64, note_period: i64, finetune: i64, volume: i64, porta: i64
+    vib_speed: i64, vib_depth: i64, vib_at: i64, arp: i64, loop_count: i64
+}
+
+pub struct Player {
+    priv ch: [Channel; 4], priv samples: [u64; 32], priv fir: Vec<f32>
+    priv ring_l: Vec<f32>, priv ring_r: Vec<f32>, priv head: u64
+    priv pos: u64, priv row: u64, priv speed: u64, priv bpm: u64, priv tick_left: f64
+    pub frames: u64
+}
+
+@inline priv fn be16(m: [u8], at: u64) -> u64 { m[at].to_u64() << 8 | m[at + 1].to_u64() }
+
+priv fn patterns(m: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 952..1080u64 { n = std.num.max(n, m[i].to_u64() + 1) }
+    n
+}
+
+/// The packer stored the samples as differences.
+@overflow(wrap)
+pub fn restore(mut m: Vec<u8>) {
+    for i in 1085 + patterns(m) * 1024..m.len() { m[i] = m[i] + m[i - 1] }
+}
+
+pub fn Player.new(m: [u8]) -> Player {
+    let samples: [u64; 32] = [0; 32]
+    samples[1] = 1084 + patterns(m) * 1024
+    for i in 2..32u64 { samples[i] = samples[i - 1] + 2 * be16(m, 20 + (i - 2) * 30 + 22) }
+    let fir: Vec<f32> = []
+    let sum: f64 = 0.0
+    let pi: f64 = 3.14159265358979324
+    for i in 0..TAPS {                  // low-pass at 20 kHz
+        let x = i.to_f64() - 31.5
+        let w = 0.5 - 0.5 * (2.0 * pi * (i.to_f64() + 0.5) / 64.0).cos()
+        let k = ((pi * x * 40000.0 / 176400.0).sin() / (pi * x) * w).to_f32()
+        fir.push(k)
+        sum += k.to_f64()
+    }
+    for i in 0..TAPS { fir[i] = fir[i] / sum.to_f32() }
+    Player {
+        ch: [Channel.default(); 4], samples: samples, fir: fir
+        ring_l: Vec.filled(RING * 2, 0.0), ring_r: Vec.filled(RING * 2, 0.0), head: 0
+        pos: 0, row: 0, speed: 6, bpm: 125, tick_left: 0.0, frames: 0
+    }
+}
+
+priv fn tuned(period: i64, finetune: i64) -> i64 {
+    if finetune == 0 { return period }
+    (period.to_f64() * (-(finetune.to_f64()) / 96.0).exp2() + 0.5).to_i64()
+}
+
+@inline priv fn signed4(x: i64) -> i64 { if x > 7 { x - 16 } else { x } }
+
+@inline
+priv fn filter(ring: [f32], from: u64, fir: [f32]) -> f32 {
+    let a = std.simd.f32x4.splat(0.0)
+    let b = std.simd.f32x4.splat(0.0)
+    let i: u64 = 0
+    while i < TAPS {
+        a = a.add(std.simd.f32x4.load_slice(ring, from + i).mul(std.simd.f32x4.load_slice(fir, i)))
+        b = b.add(std.simd.f32x4.load_slice(ring, from + i + 4).mul(std.simd.f32x4.load_slice(fir, i + 4)))
+        i += 8
+    }
+    a.add(b).reduce_add()
+}
+
+/// The sound of one tick: the four channels as they stand.
+priv fn Player.mix(mut p: Player, m: [u8], mut left: [f32], mut right: [f32]) {
+    p.tick_left += 110250.0 / p.bpm.to_f64()
+    while p.tick_left >= 1.0 && p.frames < left.len() {
+        for _ in 0..OVER {
+            let v: [f32; 4] = [0.0; 4]
+            for c in 0..4u64 {
+                let k = p.ch[c]
+                if k.data == 0 { continue }
+                let at = k.at
+                if at >= k.len.to_f64() {
+                    if k.loop_len <= 2 { continue }
+                    let from = k.loop_from.to_f64()
+                    at = from + (at - from) % k.loop_len.to_f64()
+                }
+                v[c] = m[k.data + at.to_u32().to_u64()].to_i8().to_f32() * k.volume.to_f32() * 0.0001220703125
+                p.ch[c].at = at + k.step
+            }
+            p.head = (p.head + 1) % RING
+            let l = v[0] + v[3]
+            let r = v[1] + v[2]
+            p.ring_l[p.head] = l
+            p.ring_l[p.head + RING] = l
+            p.ring_r[p.head] = r
+            p.ring_r[p.head + RING] = r
+        }
+        let from = p.head + RING + 1 - TAPS
+        left[p.frames] = filter(p.ring_l, from, p.fir)
+        right[p.frames] = filter(p.ring_r, from, p.fir)
+        p.frames += 1
+        p.tick_left -= 1.0
+    }
+}
+
+/// Plays one row of the module; false when it was over.
+pub fn Player.play(mut p: Player, m: [u8], mut left: [f32], mut right: [f32], mut rows: Vec<Row>) -> bool {
+    if p.pos >= m[950].to_u64() { return false }
+    let line = 1084 + m[952 + p.pos].to_u64() * 1024 + p.row * 16
+    let next_pos = p.pos
+    let next_row = p.row + 1
+    let delay: u64 = 0
+    let loop_to: Option<u64> = .None
+    let jump = false
+    rows.push(Row { time: p.frames.to_f32() / 44100.0, beat: 0.0, pos: p.pos, row: p.row })
+    let tick: u64 = 0
+    while true {
+        let t = tick % p.speed
+        for c in 0..4u64 {
+            let k = p.ch[c]
+            let n = line + c * 4
+            let smp = (m[n] & 0xf0 | m[n + 2] >> 4).to_u64()
+            let period = ((m[n] & 15).to_i64()) << 8 | m[n + 1].to_i64()
+            let fx = m[n + 2] & 15
+            let x = m[n + 3].to_i64()
+            let hi = x >> 4
+            let lo = x & 15
+            let slide = fx == 3 || fx == 5
+            if tick == 0 {
+                k.arp = 0
+                if smp > 0 {
+                    let s = 20 + (smp - 1) * 30
+                    k.sample = smp
+                    k.volume = std.num.min(m[s + 25].to_i64(), 64)
+                    k.finetune = signed4((m[s + 24] & 15).to_i64())
+                    k.offset = 0
+                }
+                if fx == 14 && hi == 5 { k.finetune = signed4(lo) }
+                if period > 0 { k.note_period = tuned(period, k.finetune) }
+                if period > 0 && slide { k.target = k.note_period }
+                if fx == 9 && x > 0 { k.offset = x.to_u64() * 256 }
+                if fx == 3 && x > 0 { k.porta = x }
+                if fx == 4 && hi > 0 { k.vib_speed = hi }
+                if fx == 4 && lo > 0 { k.vib_depth = lo }
+                if fx == 11 {
+                    next_pos = x.to_u64()
+                    next_row = 0
+                    jump = true
+                }
+                if fx == 12 { k.volume = std.num.min(x, 64) }
+                if fx == 13 {
+                    if !jump { next_pos = p.pos + 1 }
+                    next_row = (hi * 10 + lo).to_u64()
+                    jump = true
+                }
+                if fx == 15 && x > 0 { if x < 32 { p.speed = x.to_u64() } else { p.bpm = x.to_u64() } }
+                if fx == 14 {
+                    if hi == 10 { k.volume += lo }
+                    if hi == 11 { k.volume -= lo }
+                    if hi == 14 { delay = lo.to_u64() }
+                    if hi == 6 && lo == 0 { k.loop_row = p.row }
+                    if hi == 6 && lo > 0 {
+                        if k.loop_count == 0 { k.loop_count = lo + 1 }
+                        k.loop_count -= 1
+                        if k.loop_count > 0 { loop_to = .Some(k.loop_row) }
+                    }
+                }
+            }
+            let note_tick: u64 = if fx == 14 && hi == 13 { lo.to_u64() } else { 0 }
+            let again = fx == 14 && hi == 9 && lo > 0 && tick > 0 && t % lo.to_u64() == 0
+            if period > 0 && !slide && tick == note_tick || again {
+                if period > 0 { k.period = k.note_period }
+                if k.sample > 0 {
+                    let s = 20 + (k.sample - 1) * 30
+                    k.data = p.samples[k.sample]
+                    k.len = 2 * be16(m, s + 22)
+                    k.loop_from = 2 * be16(m, s + 26)
+                    k.loop_len = 2 * be16(m, s + 28)
+                    if k.loop_len > 2 { k.len = k.loop_from + k.loop_len }
+                    k.at = std.num.min(k.offset, k.len).to_f64()
+                    k.vib_at = 0
+                }
+            }
+            if tick == 0 && fx == 14 && hi == 1 { k.period -= lo }          // bends the note that starts here, too
+            if tick == 0 && fx == 14 && hi == 2 { k.period += lo }
+            if t > 0 {
+                if fx == 0 { k.arp = if x == 0 || t % 3 == 0 { 0 } else if t % 3 == 1 { hi } else { lo } }
+                if fx == 1 { k.period -= x }
+                if fx == 2 { k.period += x }
+                if slide {
+                    if k.target > k.period { k.period = std.num.min(k.period + k.porta, k.target) }
+                    else if k.target > 0 { k.period = std.num.max(k.period - k.porta, k.target) }
+                }
+                if fx == 4 || fx == 6 { k.vib_at += k.vib_speed }
+                if fx == 10 || fx == 5 || fx == 6 { k.volume += if hi > 0 { hi } else { -lo } }
+            }
+            if fx == 14 && hi == 12 && tick.to_i64() == lo { k.volume = 0 }
+            k.volume = std.num.clamp(k.volume, 0, 64)
+            if k.period != 0 {
+                k.period = std.num.clamp(k.period, 113, 856)
+                let bent = k.period.to_f64()
+                if fx == 4 || fx == 6 { bent += (k.vib_at.to_f64() * 0.0981747704246810387).sin() * k.vib_depth.to_f64() * 2.0 }
+                k.step = 3546895.0 / bent * (k.arp.to_f64() / 12.0).exp2() / 176400.0
+            }
+            p.ch[c] = k
+        }
+        p.mix(m, mut left, mut right)
+        tick += 1
+        if tick >= p.speed * (1 + delay) { break }
+    }
+    if jump && delay > 0 { next_row += 1 }      // ProTracker bug the demo relies on: Dxx next to EEx lands one row late
+    if loop_to is .Some(back) && !jump { next_row = back }
+    else if next_row > 63 {
+        next_row = 0
+        next_pos = p.pos + 1
+    }
+    if next_pos != p.pos { for c in 0..4u64 { p.ch[c].loop_row = 0 } }
+    p.pos = next_pos
+    p.row = next_row
+    true
+}
+
+// ---- the soundtrack: the loader tune, four hits for the title, the main tune ----
+
+pub struct Score {
+    pub left: Vec<f32>, pub right: Vec<f32>, pub rows: Vec<Row>
+    pub loudness: Vec<f32>              // 100 values a second
+    pub seconds: f32                    // of the whole show; 0 until the soundtrack is done
+    priv loader: Vec<u8>, priv main: Vec<u8>, priv player: Player, priv in_main: bool
+    priv done: u64, priv slow: f32
+}
+
+pub fn Score.new(move loader: Vec<u8>, move main: Vec<u8>) -> Score {
+    let a = loader
+    let b = main
+    restore(mut a)
+    restore(mut b)
+    let player = Player.new(a)
+    Score {
+        left: Vec.filled(MAX_SECONDS * RATE, 0.0), right: Vec.filled(MAX_SECONDS * RATE, 0.0), rows: []
+        loudness: Vec.filled(MAX_SECONDS * 100, 0.0), seconds: 0.0
+        loader: a, main: b, player: player, in_main: false, done: 0, slow: 0.0
+    }
+}
+
+/// The random numbers of the C library that the exe is built with.
+priv struct Dice { state: u32 }
+
+@overflow(wrap)
+priv fn Dice.roll(mut d: Dice) -> f64 {
+    d.state = d.state * 214013 + 2531011
+    (d.state >> 16 & 0x7fff).to_f64() / 32767.0
+}
+
+priv fn boom(mut s: Score, mut d: Dice, at: u64, gain: f64) {
+    let phase: f64 = 0.0
+    let air: f64 = 0.0
+    for i in 0..RATE * 3 / 2 {
+        let t = i.to_f64() / 44100.0
+        let noise = d.roll() * 2.0 - 1.0
+        phase += 6.28318530717958648 * (38.0 + 150.0 * (-t * 16.0).exp()) / 44100.0
+        air += (noise - air) * (0.03 + 0.5 * (-t * 30.0).exp())
+        let tone = (phase.sin() * 2.2).tanh() * (-t * 3.4).exp() + air * (0.9 * (-t * 22.0).exp() + 0.22 * (-t * 4.0).exp())
+        let sway = 0.15 * (t * 9.0).sin()
+        s.left[at + i] += (tone * gain * (1.0 + sway)).to_f32()
+        s.right[at + i] += (tone * gain * (1.0 - sway)).to_f32()
+    }
+}
+
+/// Beats, by the duration of each row against the tempo around it; and the hits.
+priv fn arrange(mut s: Score) {
+    let tune = s.player.frames.to_f32() / 44100.0
+    s.seconds = MAIN_AT + tune + END_HOLD
+    let beat: f32 = 0.0
+    let n = s.rows.len()
+    for i in 0..n {
+        let r = s.rows[i]
+        let next = if i + 1 < n { s.rows[i + 1].time } else { tune }
+        s.rows[i].beat = beat
+        s.rows[i].time = r.time + MAIN_AT
+        let tempo: f32 = if r.pos == 42 { 144.0 } else if r.pos == 43 { 156.0 } else { 133.0 }
+        beat += (next - r.time) * tempo / 60.0
+    }
+    let d = Dice { state: 1 }
+    for i in 0..4u64 {
+        let k = i.to_f32()
+        boom(mut s, mut d, ((MAIN_AT - 5.6 + 1.4 * k) * 44100.0).to_u64(), 1.5)
+        boom(mut s, mut d, ((MAIN_AT - 5.8 + 1.4 * k) * 44100.0).to_u64(), 0.25)
+    }
+    boom(mut s, mut d, ((s.seconds - END_HOLD) * 44100.0).to_u64(), 0.9)
+}
+
+pub fn Score.frames(s: Score) -> u64 { (s.seconds * 44100.0).to_u64() }
+
+/// Works for a moment; 0..1 says how much of the soundtrack is ready.
+pub fn Score.work(mut s: Score) -> f32 {
+    let start = (MAIN_AT * 44100.0).to_u64()
+    if s.seconds == 0.0 {
+        for _ in 0..64u64 {
+            if !s.in_main {
+                if !s.player.play(s.loader, mut s.left.slice_mut(0, start), mut s.right.slice_mut(0, start), mut s.rows) {
+                    s.player = Player.new(s.main)
+                    s.rows.clear()
+                    s.in_main = true
+                }
+            } else {
+                let end = MAX_SECONDS * RATE - (END_HOLD * 44100.0).to_u64()
+                if !s.player.play(s.main, mut s.left.slice_mut(start, end), mut s.right.slice_mut(start, end), mut s.rows) {
+                    arrange(mut s)
+                    break
+                }
+            }
+        }
+        return 0.8 * (s.player.frames + (if s.in_main { start } else { 0u64 })).to_f32() / (MAX_SECONDS * RATE).to_f32()
+    }
+    let end = std.num.min(s.done + 1048576, s.frames())
+    for i in s.done..end {              // the Amiga pans hard left and right: tame it a little for headphones, soft-clip
+        let l = s.left[i]
+        let r = s.right[i]
+        let a = (l * 0.8 + r * 0.2) * 0.62
+        let b = (r * 0.8 + l * 0.2) * 0.62
+        s.left[i] = a.tanh() * 0.9765625
+        s.right[i] = b.tanh() * 0.9765625
+        s.slow += ((a + b).abs() - s.slow) * 0.003
+        s.loudness[i / 441] = s.slow
+    }
+    s.done = end
+    0.8 + 0.2 * end.to_f32() / s.frames().to_f32()
+}
+
+/// Beats since the main tune started; before it, seconds to go (negative).
+pub fn Score.beat_at(s: Score, t: f32) -> f32 {
+    if t < MAIN_AT { return t - MAIN_AT }
+    let after = s.rows.view_of().partition_point { r => r.time <= t }
+    let a = s.rows[std.num.max(after, 1) - 1]
+    if after == s.rows.len() { return a.beat + (t - a.time) * 133.0 / 60.0 }
+    let b = s.rows[after]
+    a.beat + (b.beat - a.beat) * (t - a.time) / (b.time - a.time)
+}
+
+/// When a beat of the main tune is played.
+pub fn Score.second_of(s: Score, beat: f32) -> f32 {
+    let after = s.rows.view_of().partition_point { r => r.beat <= beat }
+    s.rows[std.num.max(after, 1) - 1].time
+}

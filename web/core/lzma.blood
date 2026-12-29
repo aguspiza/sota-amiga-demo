@@ -1,0 +1,150 @@
+/// A decoder for raw LZMA streams, after the reference in 7-Zip's specification. It checks nothing:
+/// the page only reads the data that was packed with it.
+namespace sota.lzma
+
+priv const START: u32 = 1024            // every probability starts at one half
+priv const IS_MATCH: u64 = 0            // the model: one table of probabilities, in sections
+priv const IS_REP: u64 = 192
+priv const IS_REP0: u64 = 204
+priv const IS_REP1: u64 = 216
+priv const IS_REP2: u64 = 228
+priv const IS_LONG: u64 = 240
+priv const SLOT: u64 = 432
+priv const DISTANCE: u64 = 688
+priv const ALIGN: u64 = 804
+priv const LENGTH: u64 = 820
+priv const REP_LENGTH: u64 = 1334
+priv const LITERAL: u64 = 1848
+
+priv struct Coder { at: u64, range: u32, code: u32 }
+
+@inline
+priv fn refill(src: [u8], mut c: Coder) {
+    if c.range < 16777216 {
+        c.range = c.range << 8
+        c.code = c.code << 8 | src[c.at].to_u32()
+        c.at += 1
+    }
+}
+
+@overflow(wrap)
+@inline
+priv fn bit(src: [u8], mut c: Coder, mut probs: [u16], i: u64) -> u64 {
+    let p = probs[i].to_u32()
+    let bound = (c.range >> 11) * p
+    let one = c.code >= bound
+    if one {
+        c.range -= bound
+        c.code -= bound
+        probs[i] = (p - (p >> 5)).to_u16()
+    } else {
+        c.range = bound
+        probs[i] = (p + ((2048 - p) >> 5)).to_u16()
+    }
+    refill(src, mut c)
+    if one { 1 } else { 0 }
+}
+
+/// n bits, each with a probability that depends on the ones before it
+priv fn tree(src: [u8], mut c: Coder, mut probs: [u16], base: u64, n: u64) -> u64 {
+    let m: u64 = 1
+    for _ in 0..n { m = m << 1 | bit(src, mut c, mut probs, base + m) }
+    m - (1u64 << n)
+}
+
+/// the same, lowest bit first
+priv fn reverse_tree(src: [u8], mut c: Coder, mut probs: [u16], base: u64, n: u64) -> u64 {
+    let m: u64 = 1
+    let value: u64 = 0
+    for i in 0..n {
+        let b = bit(src, mut c, mut probs, base + m)
+        m = m << 1 | b
+        value = value | b << i
+    }
+    value
+}
+
+priv fn length(src: [u8], mut c: Coder, mut probs: [u16], base: u64, place: u64) -> u64 {
+    if bit(src, mut c, mut probs, base) == 0 { return 2 + tree(src, mut c, mut probs, base + 2 + place * 8, 3) }
+    if bit(src, mut c, mut probs, base + 1) == 0 { return 10 + tree(src, mut c, mut probs, base + 130 + place * 8, 3) }
+    18 + tree(src, mut c, mut probs, base + 258, 8)
+}
+
+@overflow(wrap)
+priv fn distance(src: [u8], mut c: Coder, mut probs: [u16], len: u64) -> u64 {
+    let slot = tree(src, mut c, mut probs, SLOT + std.num.min(len - 2, 3) * 64, 6)
+    if slot < 4 { return slot }
+    let extra = (slot >> 1) - 1
+    let d = (2 | slot & 1) << extra
+    if slot < 14 { return d + reverse_tree(src, mut c, mut probs, DISTANCE + d - slot, extra) }
+    let direct: u64 = 0
+    for _ in 0..extra - 4 {
+        c.range = c.range >> 1
+        let one = c.code >= c.range
+        if one { c.code -= c.range }
+        direct = direct << 1 | (if one { 1u64 } else { 0 })
+        refill(src, mut c)
+    }
+    d + (direct << 4) + reverse_tree(src, mut c, mut probs, ALIGN, 4)
+}
+
+/// lc and pb: how many bits of the byte before, and of the position, choose the probabilities
+pub fn decode(src: [u8], size: u64, lc: u64, pb: u64) -> Vec<u8> {
+    let probs: Vec<u16> = Vec.filled(LITERAL + (768u64 << lc), START.to_u16())
+    let c = Coder { at: 5, range: std.u32.MAX, code: std.bytes.load_u32_le(src, 1).swap_bytes() }
+    let out: Vec<u8> = Vec.filled(size, 0)
+    let n: u64 = 0
+    let state: u64 = 0
+    let rep: [u64; 4] = [0, 0, 0, 0]
+    while n < size {
+        let place = n & ((1u64 << pb) - 1)
+        if bit(src, mut c, mut probs, IS_MATCH + state * 16 + place) == 0 {
+            let before: u64 = if n > 0 { out[n - 1].to_u64() } else { 0 }
+            let base = LITERAL + (before >> (8 - lc)) * 768
+            let m: u64 = 1
+            if state >= 7 {             // after a match: the byte that would have continued it is a hint
+                let hint = out[n - rep[0] - 1].to_u64()
+                while m < 256 {
+                    let guess = hint >> 7 & 1
+                    hint = hint << 1
+                    let b = bit(src, mut c, mut probs, base + ((1 + guess) << 8) + m)
+                    m = m << 1 | b
+                    if b != guess { break }
+                }
+            }
+            while m < 256 { m = m << 1 | bit(src, mut c, mut probs, base + m) }
+            out[n] = (m & 255).to_u8()
+            n += 1
+            state = if state < 4 { 0 } else if state < 10 { state - 3 } else { state - 6 }
+            continue
+        }
+        let len: u64 = 1
+        if bit(src, mut c, mut probs, IS_REP + state) == 0 {
+            len = length(src, mut c, mut probs, LENGTH, place)
+            rep = [distance(src, mut c, mut probs, len), rep[0], rep[1], rep[2]]
+            state = if state < 7 { 7 } else { 10 }
+        } else {
+            let short = false
+            if bit(src, mut c, mut probs, IS_REP0 + state) == 0 {
+                short = bit(src, mut c, mut probs, IS_LONG + state * 16 + place) == 0
+            } else if bit(src, mut c, mut probs, IS_REP1 + state) == 0 {
+                rep = [rep[1], rep[0], rep[2], rep[3]]
+            } else if bit(src, mut c, mut probs, IS_REP2 + state) == 0 {
+                rep = [rep[2], rep[0], rep[1], rep[3]]
+            } else {
+                rep = [rep[3], rep[0], rep[1], rep[2]]
+            }
+            if short {
+                state = if state < 7 { 9 } else { 11 }
+            } else {
+                len = length(src, mut c, mut probs, REP_LENGTH, place)
+                state = if state < 7 { 8 } else { 11 }
+            }
+        }
+        for _ in 0..len {
+            out[n] = out[n - rep[0] - 1]
+            n += 1
+        }
+    }
+    out
+}

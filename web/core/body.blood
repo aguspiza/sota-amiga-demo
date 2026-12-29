@@ -1,0 +1,483 @@
+/// The dancer: unpacks the mesh and the dances, and simulates the hair, all at load time. The result is two plain
+/// tables for the GPU: vertices, and "pose" (every bone of every dance frame), so that drawing any dancer at any
+/// moment is a lookup.
+namespace sota
+
+pub const TRACKED: u64 = 22             // bones the captures have; after them, 15 per hand for the fingers
+priv const STORED: u64 = 52
+priv const FOLDS: u64 = 8               // and one helper in each big joint, see unfold()
+pub const BONES: u64 = 60
+pub const GUIDES: u64 = 64              // simulated hairs
+pub const NODES: u64 = 9                // points per hair
+pub const STRANDS: u64 = 22             // drawn hairs per simulated one
+pub const ECHO_STRANDS: u64 = 6         // and in the echoes
+pub const STRIDE: u64 = 756             // vec4 per frame: BONES * 3 + GUIDES * NODES
+pub const CLIPS: u64 = 14
+pub const HANDS: u64 = 13               // the last step is not captured: the pair of hands of the intro
+priv const HANDS_FRAMES: u64 = 300
+pub const FPS: f32 = 30.0
+priv const TRACKS: u64 = 91             // 3 + 4 * TRACKED
+
+@derive(Copy) @repr(C) pub struct Vertex { pub pos: V3, pub normal: V3, pub bone: [u8; 4], pub weight: [u8; 4] }
+@derive(Copy) pub struct Range { pub first_vertex: u64, pub first_index: u64, pub indices: u64, pub vertices: u64 }
+
+pub struct Body {
+    pub vertices: Vec<Vertex>, pub indices: Vec<u16>
+    pub lod: [Range; 2], pub hair: [Range; 2]   // what to draw; hair vertices are (guide, node, side), see figure.glsl
+    priv parent: [u64; 60], priv joint: [V3; 60]
+    priv scalp: Vec<V3>, priv scalp_dir: Vec<V3>, priv skull: V3
+    priv groom: Vec<V3>                         // how the hair hangs on a head at rest, seen from the head
+}
+
+priv fn f32_at(p: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(p, at)) }
+priv fn u32_at(p: [u8], at: u64) -> u64 { std.bytes.load_u32_le(p, at).to_u64() }
+priv fn other_side(b: u64) -> u64 {
+    if b < 6 { b } else if b < 14 { 6 + (b - 6 + 4) % 8 } else if b < 22 { 14 + (b - 14 + 4) % 8 } else { 22 + (b - 22 + 15) % 30 }
+}
+
+/// Appends one part: positions as differences, bones and weights, indices as distance back from the newest vertex.
+/// Returns where the next part starts.
+priv fn unpack_part(mut b: Body, p: [u8], start: u64) -> u64 {
+    let nv = u32_at(p, start)
+    let nt = u32_at(p, start + 4)
+    let base = b.vertices.len()
+    let xyz = start + 32
+    let bones = xyz + 6 * nv
+    let faces = bones + 8 * nv
+    let sum: [u64; 3] = [0, 0, 0]
+    for i in 0..nv {
+        let v = Vertex { pos: v3(0.0, 0.0, 0.0), normal: v3(0.0, 0.0, 0.0), bone: [0; 4], weight: [0; 4] }
+        let at: [f32; 3] = [0.0; 3]
+        for k in 0..3u64 {
+            sum[k] = sum[k] + p[xyz + k * nv + i].to_u64() + (p[xyz + (k + 3) * nv + i].to_u64() << 8) & 0xffff
+            let lo = f32_at(p, start + 8 + 4 * k)
+            let hi = f32_at(p, start + 20 + 4 * k)
+            at[k] = lo + (hi - lo) * sum[k].to_f32() / 8191.0
+        }
+        v.pos = v3(at[0], at[1], at[2])
+        for k in 0..4u64 {
+            v.bone[k] = p[bones + k * nv + i]
+            v.weight[k] = p[bones + (k + 4) * nv + i] * 17
+        }
+        b.vertices.push(v)
+    }
+    let next: u64 = 0
+    for i in 0..nt * 3 {
+        let at = next - (p[faces + i].to_u64() | p[faces + nt * 3 + i].to_u64() << 8)
+        b.indices.push((base + at).to_u16())
+        if at == next { next += 1 }
+    }
+    (faces + 6 * nt - start + 3) / 4 * 4 + start
+}
+
+/// Skin that is shared half and half by two bones collapses when they fold. A helper bone that turns half as much
+/// takes over the shared part, so elbows, knees and hips stay round.
+priv const FOLD: [u64; 8] = [8, 12, 15, 19, 14, 18, 7, 11]      // forearms, shins, thighs, upper arms
+
+priv fn unfold(mut v: Vertex, parent: [u64]) {
+    for f in 0..FOLDS {
+        let a: u64 = 4
+        let b: u64 = 4
+        for i in 0..4u64 {
+            if v.weight[i] == 0 { continue }
+            if v.bone[i].to_u64() == parent[FOLD[f]] { a = i }
+            if v.bone[i].to_u64() == FOLD[f] { b = i }
+        }
+        if a == 4 || b == 4 { continue }
+        if v.weight[a] < v.weight[b] {
+            let c = a
+            a = b
+            b = c
+        }
+        v.weight[a] -= v.weight[b]
+        v.weight[b] *= 2
+        v.bone[b] = (STORED + f).to_u8()
+    }
+}
+
+priv fn mirror_last_part(mut b: Body, first_vertex: u64, first_index: u64) {
+    let nv = b.vertices.len() - first_vertex
+    let ni = b.indices.len() - first_index
+    for i in 0..ni { b.indices.push(b.indices[first_index + i / 3 * 3 + 2 - i % 3] + nv.to_u16()) }
+    for i in 0..nv {
+        let v = b.vertices[first_vertex + i]
+        v.pos.x = -v.pos.x
+        for k in 0..4u64 { v.bone[k] = other_side(v.bone[k].to_u64()).to_u8() }
+        b.vertices.push(v)
+    }
+}
+
+/// Ribbons; the crowd gets two wide strands per guide.
+priv fn add_hair(mut b: Body, strands: u64, width: f32) -> Range {
+    let first_vertex = b.vertices.len()
+    let first_index = b.indices.len()
+    for s in 0..strands {
+        for g in 0..GUIDES {
+            let a = s.to_f32() * 2.4 + g.to_f32()
+            let r = ((s.to_f32() + 0.5) / strands.to_f32()).sqrt()
+            let cut = 1.0 - 0.3 * ((s * 7 + g * 5) % 11).to_f32() / 11.0
+            for n in 0..NODES {
+                if n > 0 {
+                    let q = b.vertices.len().to_u16()       // this pair is q, q+1; the previous one q-2, q-1
+                    for i in [q - 2, q - 1, q, q, q - 1, q + 1] { b.indices.push(i) }
+                }
+                for side in [-1.0f32, 1.0] {
+                    b.vertices.push(Vertex {
+                        pos: v3(g.to_f32(), n.to_f32() * cut, side), normal: v3(a.cos() * r, a.sin() * r, width), bone: [0; 4], weight: [0; 4]
+                    })
+                }
+            }
+        }
+    }
+    Range { first_vertex: first_vertex, first_index: first_index, indices: b.indices.len() - first_index, vertices: b.vertices.len() - first_vertex }
+}
+
+pub fn Body.new(p: [u8]) -> Body {
+    let none = Range { first_vertex: 0, first_index: 0, indices: 0, vertices: 0 }
+    let b = Body {
+        vertices: [], indices: [], lod: [none, none], hair: [none, none], parent: [0; 60], joint: [v3(0.0, 0.0, 0.0); 60]
+        scalp: [], scalp_dir: [], skull: v3(0.0, 0.0, 0.0), groom: []
+    }
+    let at = 4 + (STORED + 3) / 4 * 4
+    for i in 0..STORED {
+        b.parent[i] = p[4 + i].to_u64()
+        b.joint[i] = v3(f32_at(p, at + 12 * i), f32_at(p, at + 12 * i + 4), f32_at(p, at + 12 * i + 8))
+    }
+    for f in 0..FOLDS { b.joint[STORED + f] = b.joint[FOLD[f]] }
+    at += STORED * 12
+    for l in 0..2u64 {
+        let first_vertex = b.vertices.len()
+        let first_index = b.indices.len()
+        at = unpack_part(mut b, p, at)
+        if l == 0 {                     // the fine body comes in parts: the left hand, and its mirror
+            let hand = b.vertices.len()
+            let hand_index = b.indices.len()
+            at = unpack_part(mut b, p, at)
+            mirror_last_part(mut b, hand, hand_index)
+        }
+        let i = first_index
+        while i < b.indices.len() {
+            let q: [u64; 3] = [b.indices[i].to_u64(), b.indices[i + 1].to_u64(), b.indices[i + 2].to_u64()]
+            let o = b.vertices[q[0]].pos
+            let n = b.vertices[q[1]].pos.sub(o).cross(b.vertices[q[2]].pos.sub(o))
+            for k in q { b.vertices[k].normal = b.vertices[k].normal.add(n) }
+            i += 3
+        }
+        for i in first_vertex..b.vertices.len() {
+            b.vertices[i].normal = b.vertices[i].normal.unit()
+            unfold(mut b.vertices[i], b.parent)
+        }
+        b.lod[l] = Range { first_vertex: first_vertex, first_index: first_index, indices: b.indices.len() - first_index, vertices: b.vertices.len() - first_vertex }
+    }
+    b.hair[0] = add_hair(mut b, STRANDS, 1.0)
+    b.hair[1] = add_hair(mut b, 2, 4.0)
+    plant_hair(mut b)
+    b
+}
+
+// ---- poses ----
+
+/// World rotation and position of each bone, from the local rotations and the hips.
+priv fn stand(b: Body, local: [M3], hips: V3, mut world: [M3], mut at: [V3]) {
+    world[0] = local[0]
+    at[0] = hips
+    for i in 1..STORED {
+        let p = b.parent[i]
+        world[i] = world[p].chain(local[i])
+        at[i] = at[p].add(world[p].turn(b.joint[i].sub(b.joint[p])))
+    }
+    for f in 0..FOLDS {
+        world[STORED + f] = world[b.parent[FOLD[f]]].chain(local[FOLD[f]].half())
+        at[STORED + f] = at[FOLD[f]]
+    }
+}
+
+priv fn put(mut out: [f32], at: u64, v: V3, w: f32) {
+    out[at] = v.x
+    out[at + 1] = v.y
+    out[at + 2] = v.z
+    out[at + 3] = w
+}
+
+priv fn write_bones(b: Body, mut out: [f32], world: [M3], at: [V3]) {
+    for i in 0..BONES {
+        let shift = at[i].sub(world[i].turn(b.joint[i]))
+        put(mut out, i * 12, world[i].x, shift.x)
+        put(mut out, i * 12 + 4, world[i].y, shift.y)
+        put(mut out, i * 12 + 8, world[i].z, shift.z)
+    }
+}
+
+/// curl: per finger, 0 = as modelled, 1 = fist; spread opens the fingers like a fan. Every joint turns about the axis
+/// across its own finger, in the plane of the palm (the palm looks down in the T-pose).
+priv fn pose_fingers(b: Body, mut local: [M3], side: u64, curl: [f32; 5], spread: f32) {
+    let thumb: [f32; 3] = [0.35, 0.75, 0.95]        // how far each joint goes in a fist
+    let finger: [f32; 3] = [1.45, 1.75, 1.15]
+    let root = TRACKED + side * 15
+    let s: f32 = if side == 1 { -1.0 } else { 1.0 }
+    for f in 0..5u64 {
+        let along = b.joint[root + f * 3 + 2].sub(b.joint[root + f * 3]).unit()
+        let axis = if f > 0 { along.cross(v3(0.0, -1.0, 0.0)).unit() } else { v3(0.76, 0.64 * s, 0.0).unit() }
+        for k in 0..3u64 { local[root + f * 3 + k] = about(axis, curl[f] * (if f > 0 { finger[k] } else { thumb[k] })) }
+        let fan = s * spread * (if f > 0 { (f.to_f32() - 2.2) * 0.15 } else { -0.40 })
+        local[root + f * 3] = about(v3(0.0, 1.0, 0.0), fan).chain(local[root + f * 3])
+    }
+}
+
+/// A dancer's hand: the index leads, the others follow softly, everything breathes; round: 0..1 through the loop.
+priv fn relax_fingers(b: Body, mut local: [M3], side: u64, round: f32) {
+    let curl: [f32; 5] = [0.0; 5]
+    let s = side.to_f32()
+    for f in 0..5u64 {
+        let k = f.to_f32()
+        curl[f] = (if f > 0 { 0.02 + 0.065 * k } else { 0.12 }) + 0.09 * (round * 12.5664 + s * 1.3 - k * 0.45).sin()
+    }
+    pose_fingers(b, mut local, side, curl, 0.35 + 0.25 * (round * 6.2832 + s * 2.0).sin())
+}
+
+/// The intro: a fist opens; a second hand comes up beside it, thumb to thumb, and they fly like a bird.
+/// The arms lean on each other's side but never cross: the wings only open outwards.
+priv fn pose_hands(b: Body, mut local: [M3], t: f32) {
+    let across = v3(0.0, 0.0, 1.0)
+    let pair = ease(4.2, 5.6, t)
+    let fly = ease(6.0, 6.8, t)
+    let wing = fly * (0.5 - 0.5 * ((t - 6.0) * 6.5).cos())
+    for i in 0..BONES { local[i] = STILL }
+    for s in 0..2u64 {
+        let m: f32 = if s == 1 { -1.0 } else { 1.0 }
+        let lift: f32 = if s == 1 { pair } else { 1.0 }
+        let lean = (if s == 1 { 0.14f32 } else { 0.37 - 0.23 * pair }) - 0.05 * wing
+        let up = about(across, m * ((1.5708 + lean) * lift - 0.9 * (1.0 - lift)))
+        local[7 + s * 4] = up.chain(about(v3(1.0, 0.0, 0.0), -1.5708))
+        local[9 + s * 4] = about(across, m * (0.12 * (1.0 - pair) - 0.10 * pair - 0.28 * fly - 0.45 * wing))
+        let curl: [f32; 5] = [0.0; 5]
+        for f in 0..5u64 {              // the first one opens finger by finger, from the little one to the thumb
+            let k = f.to_f32()
+            let c = 0.05 * (t * 1.9 + s.to_f32() - k * 0.5).sin()
+            if f > 0 { c += -0.17 + 0.035 * k + 0.22 * wing }
+            if s == 0 { c += 0.95 * (1.0 - ease(0.2 + 0.22 * (4.0 - k), 1.3 + 0.22 * (4.0 - k), t)) }
+            curl[f] = c
+        }
+        pose_fingers(b, mut local, s, curl, 0.75)
+    }
+}
+
+// ---- hair: verlet strings hanging from the scalp ----
+
+priv fn plant_hair(mut b: Body) {
+    let top: f32 = 0.0
+    let head: Vec<V3> = []
+    for i in 0..b.lod[0].vertices {
+        if b.vertices[i].bone[0] != 5 { continue }
+        head.push(b.vertices[i].pos)
+        top = top.max(b.vertices[i].pos.y)
+    }
+    b.skull = v3(b.joint[5].x, top - 0.105, b.joint[5].z + 0.015)
+    let i: i64 = -2
+    while b.scalp.len() < GUIDES {      // one to each side of the parting, then a spiral over the skull, closer on top, minus the face
+        let t = (i.to_f32() + 0.5) / 88.0
+        let y = if i < 0 { 0.72 } else { 1.0 - t * (0.45 + 0.55 * t) * 1.35 }
+        let a = if i < 0 { 1.5708 + (i.to_f32() + 1.5) * 0.1 } else { i.to_f32() * 2.39996 }
+        let r = (1.0 - y * y).sqrt()
+        let d = v3(a.cos() * r, y, a.sin() * r)
+        i += 1
+        if d.z > 0.0 && y < 0.05 + 0.72 * d.z { continue }
+        let best: f32 = -1.0
+        let root = d
+        for p in head {
+            let c = p.sub(b.skull).unit().dot(d)
+            if c > best {
+                best = c
+                root = p
+            }
+        }
+        b.scalp.push(root.sub(d.mul(0.020)))        // rooted under the skin: the cut ends stay out of sight
+        b.scalp_dir.push(d)
+    }
+    let still: Vec<M3> = Vec.filled(BONES, STILL)
+    let now: Vec<V3> = Vec.filled(GUIDES * NODES, v3(0.0, 0.0, 0.0))
+    let was = now.clone()
+    comb(b, still, b.joint, mut now, mut was, true)
+    for n in now { b.groom.push(n.sub(b.joint[5])) }
+}
+
+@derive(Copy) priv struct Ball { c: V3, r: f32 }
+
+/// first: hang the hair on a head at rest, combed back and lying on the skull.
+priv fn comb(b: Body, world: [M3], at: [V3], mut now: [V3], mut was: [V3], first: bool) {
+    let link: f32 = 0.047
+    let substeps: u64 = 4
+    let dt: f32 = 1.0 / FPS / 4.0
+    let fall = v3(0.0, -14.0 * dt * dt, 0.0)
+    let turned = world[5]
+    let head = at[5].add(turned.turn(b.skull.sub(b.joint[5])))
+    let balls: [Ball; 6] = [
+        Ball { c: head, r: 0.108 }
+        Ball { c: at[3].add(world[3].turn(v3(0.0, 0.02, 0.0))), r: 0.125 }          // chest
+        Ball { c: at[1].add(world[1].turn(v3(0.0, 0.04, 0.01))), r: 0.115 }         // belly
+        Ball { c: at[7], r: 0.06 }                                                  // arms
+        Ball { c: at[11], r: 0.06 }
+        Ball { c: head.add(turned.turn(v3(0.0, -0.045, 0.06))), r: 0.098 }          // face
+    ]
+    for g in 0..GUIDES {
+        let p: [V3; 9] = [head; 9]
+        let old: [V3; 9] = [head; 9]
+        let style: [V3; 9] = [head; 9]
+        let d = b.scalp_dir[g]
+        let root = at[5].add(turned.turn(b.scalp[g].sub(b.joint[5])))
+        let out = v3(d.x, -0.6, -1.2 * (d.z + 0.35).max(0.0))                       // back and down...
+        out = out.sub(d.mul(d.dot(out))).unit().add(d.mul(0.3)).unit()              // ...along the skin, a little lifted
+        for n in 0..NODES {
+            p[n] = if first { root.add(out.mul(link * n.to_f32())) } else { now[g * NODES + n] }    // held out straight, then let go
+            old[n] = if first { p[n] } else { was[g * NODES + n] }
+            if !first { style[n] = at[5].add(turned.turn(b.groom[g * NODES + n])) }
+        }
+        let from = p[0]
+        let drag: f32 = if first { 0.8 } else { 0.965 }                             // the hairdo comes to rest
+        for s in 1..=(if first { 240u64 } else { substeps }) {
+            let k: f32 = if first { 1.0 } else { s.to_f32() / substeps.to_f32() }
+            let held = from.mix(root, k)
+            p[0] = held
+            for n in 1..NODES {
+                let v = p[n].sub(old[n]).mul(drag)
+                old[n] = p[n]
+                p[n] = p[n].add(v).add(fall)
+            }
+            for _ in 0..5u64 {
+                if first { p[1] = p[1].mul(0.7).add(root.add(out.mul(link)).mul(0.3)) }
+                else {                  // the upper half keeps the hairdo, the rest swings
+                    for n in 1..NODES { p[n] = p[n].add(style[n].sub(p[n]).mul(0.30 / (n * n).to_f32())) }
+                }
+                for n in 1..NODES {
+                    let q = p[n].sub(p[n - 1])
+                    let l = q.length() + 1.0e-9
+                    let e = (l - link) / l
+                    if n == 1 { p[n] = p[n].sub(q.mul(e)) }
+                    else {
+                        p[n] = p[n].sub(q.mul(e * 0.5))
+                        p[n - 1] = p[n - 1].add(q.mul(e * 0.5))
+                    }
+                }
+                p[0] = held
+                for n in 1..NODES {
+                    let x = p[n]
+                    for ball in balls {
+                        let q = x.sub(ball.c)
+                        let l2 = q.dot(q)
+                        if l2 < ball.r * ball.r { x = ball.c.add(q.mul(ball.r / (l2.sqrt() + 1.0e-9))) }
+                    }
+                    // the face stays free: what falls over it goes to its own side
+                    let q = turned.turn_back(x.sub(head))
+                    if n > 1 && q.z > 0.01 && q.y < 0.07 && q.x.abs() < 0.10 {
+                        q.x += ((if d.x < 0.0 { -0.10f32 } else { 0.10 }) - q.x) * 0.1
+                        x = head.add(turned.turn(q))
+                    }
+                    x.y = x.y.max(0.01)
+                    p[n] = x
+                }
+            }
+        }
+        for n in 0..NODES {
+            now[g * NODES + n] = p[n]
+            was[g * NODES + n] = old[n]
+        }
+    }
+}
+
+// ---- the dances ----
+
+@derive(Copy, Default) pub struct Clip { pub first: u64, pub frames: u64, pub beats: u64, priv keep: u64 }
+
+pub struct Dances {
+    pub clips: Vec<Clip>
+    pub pose: Vec<f32>                  // STRIDE vec4 per frame
+    pub hips: Vec<V3>                   // smoothed hips per frame, for the camera
+    priv step: f32, priv at: u64, priv ready: u64
+    priv now: Vec<V3>, priv was: Vec<V3>
+}
+
+pub fn Dances.new(p: [u8]) -> Dances {
+    let clips: Vec<Clip> = []
+    let frames: u64 = 0
+    for c in 0..CLIPS {
+        let k = 8 + 12 * c
+        let clip = if c == HANDS { Clip { first: frames, frames: HANDS_FRAMES, beats: 1, keep: 0 } }
+            else { Clip { first: frames, frames: u32_at(p, k), beats: u32_at(p, k + 8), keep: u32_at(p, k + 4) } }
+        clips.push(clip)
+        frames += clip.frames + 1       // the first frame again at the end
+    }
+    Dances {
+        clips: clips, pose: Vec.filled(frames * STRIDE * 4, 0.0), hips: Vec.filled(frames, v3(0.0, 0.0, 0.0))
+        step: f32_at(p, 4), at: 8 + 12 * u32_at(p, 0), ready: 0
+        now: Vec.filled(GUIDES * NODES, v3(0.0, 0.0, 0.0)), was: Vec.filled(GUIDES * NODES, v3(0.0, 0.0, 0.0))
+    }
+}
+
+pub fn Dances.ready(d: Dances) -> u64 { d.ready }
+
+/// The values of one frame of a clip: an inverse cosine transform.
+priv fn values(coef: [f32], cosine: [f32], keep: u64, f: u64) -> [f32; 91] {
+    let v: [f32; 91] = [0.0; 91]
+    for k in 0..keep {
+        let w = cosine[(2 * f + 1) * k % cosine.len()] * (if k > 0 { 1.41421356f32 } else { 1.0 })
+        for t in 0..TRACKS { v[t] += w * coef[t * keep + k] }
+    }
+    v
+}
+
+/// Prepares one more dance; false when all of them were ready. p: the packed dances
+pub fn Dances.work(mut d: Dances, b: Body, p: [u8]) -> bool {
+    if d.ready == CLIPS { return false }
+    let clip = d.clips[d.ready]
+    let n = clip.frames
+    let captured = d.ready != HANDS
+    let m = clip.keep * TRACKS
+    let coef: Vec<f32> = []
+    for k in 0..m {
+        let z = p[d.at + k].to_i64() | p[d.at + m + k].to_i64() << 8
+        coef.push(d.step * (if z & 1 == 1 { -(z + 1) / 2 } else { z / 2 }).to_f32())
+    }
+    d.at += 2 * m
+    let cosine: Vec<f32> = []
+    for k in 0..4 * n { cosine.push((PI * k.to_f32() / (2 * n).to_f32()).cos()) }
+    let local: Vec<M3> = Vec.filled(BONES, STILL)
+    let world = local.clone()
+    let at: Vec<V3> = Vec.filled(BONES, v3(0.0, 0.0, 0.0))
+    for all in 0..3 * n {               // three rounds, so that the hair starts as it ended
+        let f = all % n
+        let hips = b.joint[0]
+        if captured {
+            let v = values(coef, cosine, clip.keep, f)
+            for k in 0..TRACKED { local[k] = from_quat(v[3 + 4 * k], v[4 + 4 * k], v[5 + 4 * k], v[6 + 4 * k]) }
+            for side in 0..2u64 { relax_fingers(b, mut local, side, f.to_f32() / n.to_f32()) }
+            hips = v3(v[0], v[1], v[2]).mul(0.25)       // FINE in tools/bake_dance.py
+        } else { pose_hands(b, mut local, f.to_f32() / FPS) }
+        stand(b, local, hips, mut world, mut at)
+        let low: f32 = 0.0              // nobody sinks into the floor
+        for k in [16u64, 17, 20, 21, 9, 13, 5, 0] { low = low.min(at[k].y - 0.02) }
+        for k in 0..BONES { at[k].y -= low }
+        comb(b, world, at, mut d.now, mut d.was, all == 0)
+        d.hips[clip.first + f] = at[0]
+        if all < 2 * n { continue }
+        let row = (clip.first + f) * STRIDE * 4
+        write_bones(b, mut d.pose.slice_mut(row, row + BONES * 12), world, at)
+        for k in 0..GUIDES * NODES { put(mut d.pose.slice_mut(row, row + STRIDE * 4), (BONES * 3 + k) * 4, d.now[k], 0.0) }
+    }
+    let row = clip.first * STRIDE * 4
+    for k in 0..STRIDE * 4 { d.pose[row + n * STRIDE * 4 + k] = d.pose[row + k] }
+    for _ in 0..6u64 {                  // a lazy camera, going round the loop
+        let a = d.hips[clip.first]
+        for f in 0..2 * n {
+            a = a.mix(d.hips[clip.first + f % n], 0.15)
+            d.hips[clip.first + f % n] = a
+        }
+        for f in 0..2 * n {
+            let i = clip.first + (2 * n - 1 - f) % n
+            a = a.mix(d.hips[i], 0.15)
+            d.hips[i] = a
+        }
+    }
+    d.hips[clip.first + n] = d.hips[clip.first]
+    d.ready += 1
+    true
+}

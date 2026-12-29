@@ -1,5 +1,5 @@
 //@scene
-layout(binding = 4) uniform sampler2D t_hdr;
+AT(binding = 4) uniform sampler2D t_hdr;
 in vec2 uv;
 out vec4 color;
 void main() {

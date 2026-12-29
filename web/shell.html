@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>State of the Art 512K</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+canvas { position: fixed; inset: 0; margin: auto; }
+button { position: fixed; border: 0; background: #000; color: #9ef2d1; cursor: pointer; }
+#start { inset: 0; width: 100%; font: 700 min(5vw, 34px)/1.7 Bahnschrift, "Arial Narrow", sans-serif; letter-spacing: .12em; }
+#start:disabled { cursor: wait; }
+#start:focus-visible span { outline: 2px solid; outline-offset: .5em; }
+progress { display: block; margin: 1.2em auto 0; width: 25vw; height: 3px; appearance: none; border: 0; background: #111; }
+progress::-webkit-progress-value { background: #59389a; }
+progress::-webkit-progress-bar { background: #111; }
+progress::-moz-progress-bar { background: #59389a; }
+#full { display: none; right: 16px; bottom: 16px; width: 48px; height: 48px; padding: 12px; border-radius: 8px; }
+#full svg { fill: none; stroke: currentColor; stroke-width: 2; }
+.playing { cursor: none; }
+.playing #start { display: none; }
+.playing.awake { cursor: auto; }
+.playing.awake #full:not([hidden]) { display: block; }
+</style>
+<canvas></canvas>
+<button id="start" disabled><span>STATE OF THE ART</span><progress value="0"></progress></button>
+<button id="full" title="Full screen (F)" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M2 8V2h6M16 2h6v6M22 16v6h-6M8 22H2v-6"/></svg></button>
+<script type="text/plain" id="app">{{APP}}</script>
+<script type="text/plain" id="data">{{DATA}}</script>
+<script>
+// The whole demo is a WebAssembly program written in Blood. This page only lends it WebGL, a clock and the speakers.
+const canvas = document.querySelector('canvas'), button = document.querySelector('#start'), full = document.querySelector('#full'), label = button.firstChild, bar = button.lastChild;
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' });
+const NONE = 1 << 24, objects = [null];         // objects of WebGL, by number; see page/gl.blood
+let app, demo, timers, compiles, left, right, frames, playing, nap;
+
+const bytes = (at, n) => new Uint8Array(app.memory.buffer, at, n), floats = (at, n) => new Float32Array(app.memory.buffer, at, n);
+const text = (at, n) => new TextDecoder().decode(bytes(at, n));
+const number = o => objects.push(o) - 1 + NONE, object = x => x >= NONE ? objects[x - NONE] : x;
+
+const env = {
+    gl_shaderSource: (s, at, n) => gl.shaderSource(object(s), text(at, n)),
+    gl_getUniformLocation: (p, at, n) => number(gl.getUniformLocation(object(p), text(at, n))),
+    gl_drawBuffers: (from, end) => gl.drawBuffers(Array.from({ length: end }, (_, i) => i < from ? gl.NONE : gl.COLOR_ATTACHMENT0 + i)),
+    gl_clearBufferfv: (kind, i, x) => gl.clearBufferfv(kind, i, [x, x, x, x]),
+    gl_bufferData: (target, at, n, size) => gl.bufferData(target, bytes(at, n * size), gl.STATIC_DRAW),
+    gl_bufferStruct: (target, at, size) => gl.bufferData(target, bytes(at, size), gl.DYNAMIC_DRAW),
+    gl_texFloats: (target, inside, w, h, format, at, n) => gl.texImage2D(target, 0, inside, w, h, 0, format, gl.FLOAT, floats(at, n)),
+    gl_texLayers: (target, inside, w, h, layers, format, at, n) => gl.texImage3D(target, 0, inside, w, h, layers, 0, format, gl.UNSIGNED_BYTE, bytes(at, n)),
+    page_now: () => performance.now() / 1000,
+    page_hasTimers: () => +!!timers,
+    page_waitForGpu: () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)),
+    page_sound: (l, n, r) => { frames = n; left = floats(l, n).slice(); right = floats(r, n).slice(); },
+};
+
+function fail(why) { playing?.close(); playing = null; document.body.className = ''; button.disabled = true; label.textContent = why; bar.hidden = true; }
+
+function resize() {                             // no taller than 4:3 and no wider than 2.4:1, or words would not fit
+    const [x, y] = playing ? [innerWidth, innerHeight] : [screen.width, screen.height];       // while loading, shots are timed for the full screen
+    const w = Math.min(x, y * 2.4), h = Math.min(y, w * .75), dots = Math.min(devicePixelRatio, 2);
+    canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+    canvas.width = Math.round(w * dots); canvas.height = Math.round(h * dots);
+    if (demo) app.demo_resize(demo, canvas.width, canvas.height);
+}
+
+async function unpack(id) {
+    const packed = Uint8Array.from(atob(document.getElementById(id).textContent), c => c.charCodeAt());
+    return id == 'data' ? packed : new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+}
+
+async function load() {
+    if (!gl || !gl.getExtension('EXT_color_buffer_float')) return fail('This demo needs WebGL2');
+    gl.getExtension('WEBGL_clip_cull_distance'); gl.getExtension('OES_texture_float_linear');
+    timers = gl.getExtension('EXT_disjoint_timer_query_webgl2'); compiles = gl.getExtension('KHR_parallel_shader_compile');
+    const module = await WebAssembly.compile(await unpack('app'));
+    for (const { name } of WebAssembly.Module.imports(module)) env[name] ??= (...a) => {        // the rest of WebGL as it is
+        const r = gl[name.slice(3)](...a.map(object));
+        return r && typeof r == 'object' ? number(r) : r;
+    };
+    app = (await WebAssembly.instantiate(module, { env })).exports;
+    app.__wasm_call_ctors?.();
+    resize();
+    const data = await unpack('data'), at = app.blood_alloc(data.length, 16) >>> 0;
+    bytes(at, data.length).set(data);
+    demo = app.demo_new(at, data.length, canvas.width, canvas.height);
+    app.blood_free(at, data.length);
+    for (let done = 0, drawn = 0; done < 1;) {      // a tab in the background gets one timer a second
+        done = bar.value = app.demo_work(demo, +!!compiles);
+        if (performance.now() - drawn > (document.hidden ? 500 : 30)) { await new Promise(r => setTimeout(r)); drawn = performance.now(); }
+    }
+    bar.hidden = true; button.disabled = false; label.textContent = '\u25b6 STATE OF THE ART';
+}
+
+function play() {
+    const audio = new AudioContext({ sampleRate: 44100, latencyHint: 'playback' }), tune = new AudioBuffer({ length: frames, numberOfChannels: 2, sampleRate: 44100 });
+    tune.copyToChannel(left, 0); tune.copyToChannel(right, 1);
+    const source = new AudioBufferSourceNode(audio, { buffer: tune, loop: true });
+    source.connect(audio.destination);
+    const start = audio.currentTime + .05;
+    source.start(start);
+    playing = audio;
+    document.body.className = 'playing';
+    resize(); wake();
+    const frame = () => {
+        if (playing != audio) return;
+        app.demo_frame(demo, performance.now() / 1000, Math.max(0, audio.currentTime - start - (audio.outputLatency || audio.baseLatency || 0)));
+        requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+}
+
+function wake() {                               // the pointer and the corner button show for a moment
+    if (!playing) return;
+    document.body.classList.add('awake'); clearTimeout(nap);
+    nap = setTimeout(() => document.body.classList.remove('awake'), 2500);
+}
+
+function whole() {                              // to the full screen and back; the show goes on
+    if (document.fullscreenElement) return document.exitFullscreen();
+    document.documentElement.requestFullscreen({ navigationUI: 'hide' }).then(() => screen.orientation?.lock?.('landscape')).catch(() => {});
+}
+
+button.onclick = play;
+full.onclick = whole; full.hidden = !document.fullscreenEnabled;
+onpointermove = onpointerdown = wake;
+onkeydown = e => { if (playing && e.key.toLowerCase() == 'f' && !e.ctrlKey && !e.metaKey) whole(); };
+onresize = resize;
+onerror = (_, __, ___, ____, e) => fail('Something broke: ' + (e?.message ?? ''));
+load().catch(e => { console.error(e); fail(/unsafe-eval/.test(e.message) ? 'This viewer blocks WebAssembly. Open the page in a browser.' : 'Something broke: ' + e.message); });
+</script>
+</html>

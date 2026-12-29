@@ -12,11 +12,11 @@ enum {
     TRACKED = 22,                       /* bones the captures have; after them, 15 per hand for the fingers */
     STORED = 52, FOLDS = 8,             /* and one helper in each big joint, see unfold() */
     BONES = STORED + FOLDS,
-    GUIDES = 48, NODES = 9,             /* simulated hairs, points per hair */
+    GUIDES = 64, NODES = 9,             /* simulated hairs, points per hair */
     STRANDS = 22, ECHO_STRANDS = 6,     /* drawn hairs per simulated one, and in the echoes */
     STRIDE = BONES * 3 + GUIDES * NODES,/* vec4 per frame */
     /* the dance steps, in the order of tools/bake_dance.py; the last one is not captured: the pair of hands of the intro */
-    TWIST = 0, STEP, SALSA, SALSA2, SPIN, CHARLESTON, CABBAGE, KICKS, WHIRL, HIPS, TURN, LAMBADA, HANDS, CLIPS,
+    TWIST = 0, STEP, TWIST2, SWAY, SALSA, SALSA2, SALSA3, CABBAGE, CHARLESTON, CHARLESTON2, KICKS, WHIRL, ARM, HANDS, CLIPS,
     HANDS_FRAMES = 300,
     LODS = 2, FPS = 30
 };
@@ -240,15 +240,15 @@ static void plant_hair(void)
     skull = joint[5];
     for (i = 0; i < lod[0].vertices; i++) if (vertices[i].bone[0] == 5 && vertices[i].pos.y > top) top = vertices[i].pos.y;
     skull.y = top - .105f; skull.z += .015f;
-    for (i = -1; g < GUIDES; i++) {     /* one in the middle of the hairline, then a spiral over the sphere, minus the face */
-        float y = i < 0 ? .84f : 1 - (i + .5f) / 64 * 1.35f, r = sqrtf(1 - y * y), a = i < 0 ? 1.5708f : i * 2.39996f;
+    for (i = -2; g < GUIDES; i++) {     /* one to each side of the parting, then a spiral over the skull, closer on top, minus the face */
+        float t = (i + .5f) / 88, y = i < 0 ? .72f : 1 - t * (.45f + .55f * t) * 1.35f, r = sqrtf(1 - y * y), a = i < 0 ? 1.5708f + (i + 1.5f) * .1f : i * 2.39996f;
         V3 d = v3(cosf(a) * r, y, sinf(a) * r); float best = -1;
-        if (d.z > 0 && y < .05f + .95f * d.z) continue;
+        if (d.z > 0 && y < .05f + .72f * d.z) continue;
         for (k = 0; k < lod[0].vertices; k++) {
             V3 q = sub(vertices[k].pos, skull); float c = dot(unit(q), d);
             if (vertices[k].bone[0] == 5 && c > best) { best = c; scalp[g] = vertices[k].pos; }
         }
-        scalp[g] = sub(scalp[g], mul(d, .032f));    /* rooted under the skin: the cut ends stay out of sight */
+        scalp[g] = sub(scalp[g], mul(d, .020f));    /* rooted under the skin: the cut ends stay out of sight */
         scalp_dir[g++] = d;
         if (i > 400) break;
     }
@@ -341,14 +341,14 @@ static void unpack_dances(const uint8_t *p)
             if (c < count) {            /* inverse DCT of this one frame */
                 for (k = 0; k < keep[c]; k++) {
                     float w = cosine[(2 * f + 1) * k % (4 * n)] * (k ? 1.41421356f : 1);
-                    for (t = 0; t < TRACKS; t++) v[t] += w * coef[k * TRACKS + t];
+                    for (t = 0; t < TRACKS; t++) v[t] += w * coef[t * keep[c] + k];
                 }
                 for (k = 0; k < TRACKED; k++) local[k] = from_quat(v + 3 + 4 * k);
                 for (k = 0; k < 2; k++) relax_fingers(local, k, (float)f / n);
-                hips = v3(v[0], v[1], v[2]);
+                hips = mul(v3(v[0], v[1], v[2]), .25f);     /* FINE in tools/bake_dance.py */
             } else { pose_hands(local, (float)f / FPS); hips = joint[0]; }
             stand(local, hips, world, at);
-            for (k = 0; k < 8; k++) { static const int feet[] = { 16, 17, 20, 21, 9, 13, 5, 0 }; if (at[feet[k]].y - .035f < low) low = at[feet[k]].y - .035f; }
+            for (k = 0; k < 8; k++) { static const int feet[] = { 16, 17, 20, 21, 9, 13, 5, 0 }; if (at[feet[k]].y - .02f < low) low = at[feet[k]].y - .02f; }
             if (low < 0) { for (k = 0; k < BONES; k++) at[k].y -= low; }   /* nobody sinks into the floor */
             write_bones(out, world, at);
             comb(world, at, now, was, all == 0);

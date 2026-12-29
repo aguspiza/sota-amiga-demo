@@ -10,8 +10,8 @@ vec4 project(vec3 p, int i) { return VP * vec4(p, 1); }
 in vec3 v_pos, v_nor, v_rest;
 in vec4 v_tint;
 in float v_hair;
-layout(binding = 0) uniform sampler2D t_normal;
-layout(binding = 1) uniform sampler2D t_rest;
+AT(binding = 0) uniform sampler2D t_normal;
+AT(binding = 1) uniform sampler2D t_rest;
 out vec4 o;
 void main() {                           // one thin pen line, and fainter ones where it has been
     vec2 q = gl_FragCoord.xy / size.xy; float a = texture(t_normal, q).a;

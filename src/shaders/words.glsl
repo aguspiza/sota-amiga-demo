@@ -4,7 +4,8 @@ float card(vec2 p, int n, vec2 dx, vec2 dy) {
     const int first[8] = int[8](0, 1, 2, 0, 1, 2, 6, 3), second[8] = int[8](8, 9, 10, 11, 12, 13, 14, 15), third[8] = int[8](16, 17, 17, 19, 16, 16, 18, 18);
     const int first2[8] = int[8](3, 7, 4, 3, 5, 6, 2, 3), second2[8] = int[8](15, 7, 13, 8, 10, 6, 15, 11), third2[8] = int[8](18, 19, 18, 17, 18, 17, 17, 18);
     n &= 7;
-    int w[3] = VAR == 0 ? int[3](first[n], second[n], third[n]) : int[3](first2[n], second2[n], third2[n]);
+    int w[3] = int[3](first[n], second[n], third[n]);
+    if (VAR != 0) w = int[3](first2[n], second2[n], third2[n]);
     float c = 0.;
     for (int l = 0; l < 3; l++) c = max(c, textureGrad(t_text, vec3((p - vec2(0, .60 - .60 * float(l))) * 1.02 / vec2(4, -1) + .5, w[l]), dx, dy).r);
     return c;
